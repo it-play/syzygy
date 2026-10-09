@@ -1,0 +1,28 @@
+# Clojure and JVM
+/.cpcache/
+/.clj-kondo/.cache/
+/.clj-kondo/imports/
+/.lsp/
+/.nrepl-port
+/.repl-history
+/.clj-repl-history
+/target/
+/classes/
+*.class
+*.jar
+hs_err_pid*
+
+# Local sessions, credentials and logs
+.syzygy/
+.env
+.env.*
+!.env.example
+*.log
+
+# Editors and OS
+.idea/
+*.iml
+.vscode/
+.calva/
+.DS_Store
+Thumbs.db
