@@ -4,7 +4,8 @@
 (def namespaces
   '[syzygy.cli-test syzygy.provider-test syzygy.agent-test syzygy.policy-test
     syzygy.memory-test syzygy.script-test syzygy.schedule-test syzygy.mcp-test syzygy.model-test
-    syzygy.server-test syzygy.commands-test syzygy.sandbox-test syzygy.autostart-test])
+    syzygy.server-test syzygy.discover-test syzygy.question-test syzygy.web-test
+    syzygy.cleanup-test syzygy.commands-test syzygy.sandbox-test syzygy.autostart-test])
 
 (defn -main
   "Run all test namespaces, or only the named ones."

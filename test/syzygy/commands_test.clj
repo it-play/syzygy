@@ -6,9 +6,11 @@
             [syzygy.cli :as cli]
             [syzygy.db :as db]
             [syzygy.home :as home]
+            [syzygy.memory :as memory]
             [syzygy.process :as process]
             [syzygy.store :as store]
-            [syzygy.support :as s])
+            [syzygy.support :as s]
+            [syzygy.worktree :as worktree])
   (:import [java.io StringWriter]
            [java.lang ProcessHandle]))
 
@@ -27,6 +29,58 @@
     (is (str/includes? (:out (invoke "memory" "search" "자세한")) id))
     (is (= 0 (:exit (invoke "memory" "delete" id))))
     (is (= "No memories\n" (:out (invoke "memory" "list"))))))
+
+(deftest replaced-memories-can-be-listed-and-restored
+  (let [old (id-in (invoke "memory" "add" "Likes tea"))
+        db (db/open!)]
+    (memory/save! db home/default-config {:kind "preference" :content "Likes coffee" :replaces [old] :workspace (s/workspace)})
+    (is (re-find (re-pattern (str "Likes tea \\(" old ", replaced by m_")) (:out (invoke "memory" "history"))))
+    (is (= 0 (:exit (invoke "memory" "restore" old))))
+    (is (str/includes? (:out (invoke "memory" "list")) "Likes tea"))
+    (is (= 1 (:exit (invoke "memory" "restore" old))) "only once")))
+
+(deftest cleanup-commands
+  (let [db (db/open!), id (s/session! {:db db}), old! #(db/exec! db "UPDATE sessions SET updated_at = 1")]
+    (is (str/includes? (:out (invoke "cleanup" "off")) "off"))
+    (is (str/includes? (:out (invoke "cleanup" "days" "14")) "off"))
+    (is (str/includes? (:out (invoke "cleanup" "on")) "after 14 days"))
+    (is (= {:enabled true :days 14} (:cleanup (home/config))))
+    (doseq [args [["days" "0"] ["days" "x"] ["days"] ["later"] ["on" "now"]]]
+      (is (not= 0 (:exit (apply invoke "cleanup" args))) (str args)))
+    (old!)
+    (is (= 0 (:exit (invoke "session" "keep" id))))
+    (is (str/includes? (:out (invoke "cleanup")) "Deleted: nothing"))
+    (is (= 0 (:exit (invoke "session" "unkeep" id))))
+    (old!)
+    (is (str/includes? (:out (invoke "cleanup" "preview")) "Would delete: 1 sessions"))
+    (is (store/session db id))
+    (is (str/includes? (:out (invoke "cleanup")) "Deleted: 1 sessions"))
+    (is (nil? (store/session db id)))))
+
+(deftest worktree-commands
+  (let [dir (s/workspace), db (db/open!), id (s/session! {:db db})]
+    (doseq [args [["init" "-q"] ["-c" "user.name=t" "-c" "user.email=t@example.com" "commit" "-q" "--allow-empty" "-m" "x"]]]
+      (is (= 0 (:exit (process/run! (into ["git"] args) {:dir (str dir) :env (into {} (System/getenv))})))))
+    (is (= "No worktrees\n" (:out (invoke "worktree" "list"))))
+    (let [path (worktree/create! db id dir), short-id (:id (worktree/of-session db id))]
+      (is (str/includes? (:out (invoke "worktree" "list")) "nothing to lose"))
+      (spit (io/file path "new") "x")
+      (is (str/includes? (:out (invoke "worktree" "list")) "1 changed or new files"))
+      (is (= 1 (:exit (invoke "session" "delete" id))))
+      (is (= 1 (:exit (invoke "worktree" "remove" short-id))))
+      (is (.exists (io/file path)))
+      (is (= 0 (:exit (invoke "worktree" "remove" short-id "--force"))))
+      (is (not (.exists (io/file path))))
+      (is (= 0 (:exit (invoke "session" "delete" id)))))))
+
+(deftest tools-are-listed-with-what-happens-to-them
+  (let [out (:out (invoke "tools"))]
+    (is (re-find #"(?s)Web\n  web_fetch +runs .*  web_search +runs " out))
+    (is (re-find #"shell +needs approval" out)))
+  (spit (io/file (home/dir) "config.edn") (pr-str {:mode :read-only :rules [{:tool "web_*" :action :deny}]}))
+  (let [out (:out (invoke "tools"))]
+    (is (not (str/includes? out "web_")))
+    (is (re-find #"write_file +is refused" out))))
 
 (deftest skill-commands
   (let [dir (io/file s/*root* "report")

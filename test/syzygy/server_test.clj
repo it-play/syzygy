@@ -1,5 +1,6 @@
 (ns syzygy.server-test
-  (:require [clojure.string :as str]
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [syzygy.attach :as attach]
             [syzygy.daemon :as daemon]
@@ -71,6 +72,34 @@
               (testing "in order, without gaps or repeats"
                 (is (= (map #(get % "seq") (concat first-part missed))
                        (map :seq (store/events-after db (get (first missed) "session-id") before 1000))))))))))))
+
+(deftest a-client-calls-a-skill-and-answers-a-question
+  (let [requests (atom [])
+        file (io/file (s/workspace) ".agents" "skills" "greet" "SKILL.md")
+        ctx (s/ctx :complete (s/scripted requests (s/calls "ask_user" {"questions" [{"question" "Which color?" "options" [{"label" "Red"} {"label" "Blue"}]}]})
+                                         (s/final "blue it is")))
+        id (s/session! ctx)]
+    (io/make-parents file)
+    (spit file "---\nname: greet\ndescription: Greets\n---\n\nGREETING-7 $ARGUMENTS\n")
+    (with-server ctx
+      (fn [{:keys [db] :as ctx} as _]
+        (let [phone (as (:token (server/add-client! db "phone" "control"))), viewer (as (:token (server/add-client! db "tv" "read")))
+              wait-for (fn [type] (attach/follow! phone id 0 #(when (= type (get % "type")) :stop)))
+              answers [{"status" "answered" "chosen" ["Blue"]}]]
+          (is (= ["/greet"] (map #(get % "command") (attach/call! viewer "command.list" {:session_id id}))))
+          (attach/call! phone "session.send" {:session_id id :text "/greet 태은"})
+          (wait-for "turn.suspended")
+          (is (str/includes? (last (:blocks (first @requests))) "GREETING-7 태은"))
+          (is (empty? (attach/call! viewer "approval.list" {})))
+          (let [[{call "id" questions "questions"}] (attach/call! viewer "question.list" {})]
+            (is (= "Which color?" (get-in questions [0 "question"])))
+            (is (thrown-with-msg? Exception #"may only read" (attach/call! viewer "question.answer" {:id call :answers answers})))
+            (is (thrown? Exception (attach/call! phone "question.answer" {:id call :answers [{"status" "answered" "chosen" ["Green"]}]})))
+            (is (get (attach/call! phone "question.answer" {:id call :answers answers}) "answered"))
+            (is (thrown? Exception (attach/call! phone "question.answer" {:id call :answers answers}))))
+          (daemon/tick! ctx)
+          (wait-for "turn.finished")
+          (is (str/includes? (last (:blocks (last @requests))) "Answer: Blue")))))))
 
 (deftest unknown-methods-and-bad-input-are-reported
   (let [ctx (s/ctx), client {:name "x" :scope "control"}

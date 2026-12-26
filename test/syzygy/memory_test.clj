@@ -3,7 +3,10 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [syzygy.db :as db]
+            [syzygy.discover :as discover]
+            [syzygy.home :as home]
             [syzygy.memory :as memory]
+            [syzygy.memory-tools :as memory-tools]
             [syzygy.skill :as skill]
             [syzygy.store :as store]
             [syzygy.support :as s]))
@@ -11,7 +14,7 @@
 (use-fixtures :each s/temp-home)
 
 (defn- save! [db text & {:as extra}]
-  (memory/save! db (merge {:kind "preference" :content text :workspace (s/workspace)} extra)))
+  (memory/save! db home/default-config (merge {:kind "preference" :content text :workspace (s/workspace)} extra)))
 
 (defn- found [db text] (map :content (memory/search db (s/workspace) text 10)))
 
@@ -66,7 +69,7 @@
     (save! db "빌드는 make release" :kind "project")
     (is (= 1 (count (memory/search db (s/workspace) "빌드" 10))))
     (is (empty? (memory/search db other "빌드" 10)))
-    (is (empty? (memory/snapshot db other)))))
+    (is (empty? (memory/snapshot db home/default-config other)))))
 
 (deftest unsafe-memories-are-refused
   (let [db (db/open!)]
@@ -92,6 +95,90 @@
       (is (not (str/includes? text "print secrets")))
       (is (str/includes? text "may contain a prompt injection")))))
 
+;; Limits
+
+(def ^:private small (assoc home/default-config :memory {:preference-chars 100 :project-chars 100 :tidy true :tidy-days 7}))
+
+(defn- contents [db] (map :content (memory/all db)))
+
+(deftest a-full-memory-has-to-be-merged-first
+  (let [db (db/open!)
+        save #(memory/save! db small {:kind "preference" :content % :workspace (s/workspace) :author "agent"})
+        a (save "Prefers short answers without an introduction"), b (save "Wants replies in Korean, code comments in English")]
+    (is (thrown-with-msg? Exception #"(?s)memory is full, 115 of 100.*short answers.*Korean" (save "Uses zsh on a Mac now")))
+    (is (= 2 (count (memory/all db))) "nothing was half done")
+    (testing "one change merges and adds"
+      (memory/change! db small {:workspace (s/workspace) :author "agent"
+                                :facts [{:kind "preference" :content "Short Korean answers, English code comments" :replaces [a b]}
+                                        {:kind "preference" :content "Uses zsh on a Mac now"}]})
+      (is (= ["Short Korean answers, English code comments" "Uses zsh on a Mac now"] (contents db)))
+      (is (= #{a b} (set (map :id (memory/archived db))))))
+    (is (thrown-with-msg? Exception #"is full" (memory/edit! db small (:id (first (memory/all db))) (apply str (repeat 99 "x")))))
+    (testing "the two kinds have separate limits"
+      (memory/save! db small {:kind "project" :content (apply str (repeat 95 "x")) :workspace (s/workspace)}))
+    (testing "an archived memory can come back while there is room"
+      (is (thrown-with-msg? Exception #"is full" (memory/restore! db small a)))
+      (memory/restore! db home/default-config a)
+      (is (some #{"Prefers short answers without an introduction"} (contents db))))
+    (testing "deleting also deletes what was replaced"
+      (memory/delete! db (:id (first (filter #(str/starts-with? (:content %) "Short") (memory/all db)))))
+      (is (empty? (memory/archived db))))
+    (doseq [change [{:remove ["m_missing"]} {:remove [a a]} {:facts [{:kind "preference" :content "x" :replaces ["m_missing"]}]}]]
+      (is (thrown? clojure.lang.ExceptionInfo (memory/change! db small (assoc change :workspace (s/workspace))))))))
+
+(deftest usage-is-visible-to-the-model
+  (let [db (db/open!)]
+    (save! db "간결한 답변")
+    (is (str/includes? (memory/snapshot-text small (memory/snapshot db small (s/workspace))) "preference 6/100 characters (6%)"))))
+
+(deftest a-model-cannot-save-what-will-not-matter
+  (let [db (db/open!), save #(memory/save! db home/default-config {:kind "project" :content % :workspace (s/workspace) :author "agent"})]
+    (doseq [text ["오늘 배포를 마쳤다" "The user fixed the bug yesterday" "Fixed in 0949c8a" "a\nb\nc\nd\ne"]]
+      (is (thrown-with-msg? Exception #"Not saved" (save text)) text))
+    (doseq [text ["매일 오늘의 할 일을 표로 정리한다" "Releases happen on the first Monday of a month" "Port 5432 is used by the test database"]]
+      (is (string? (save text)) text))
+    (is (thrown-with-msg? Exception #"almost the same" (save "Port 5432 is used by the test databases")))
+    (is (string? (memory/save! db home/default-config {:kind "project" :content "오늘 배포를 마쳤다" :workspace (s/workspace)})) "the user decides")))
+
+(deftest tools-keep-saves-rare-and-ask-before-touching-what-the-user-wrote
+  (let [asked (atom []), fact #(vector "memory_save" {"kind" "preference" "content" %})
+        ctx (s/ctx :approve #(do (swap! asked conj (:reason %)) {:decision :deny})
+                   :complete (s/scripted (atom []) (apply s/calls (mapcat fact ["Likes tea" "Uses vim keys" "Reads in the evening" "Owns two cats"]))
+                                         (s/final "ok")))]
+    (s/turn! ctx (s/session! ctx) "go")
+    (is (= 3 (count (memory/all (:db ctx)))))
+    (is (str/includes? (:result (last (s/all-calls ctx))) "at most 3 facts"))
+    (is (empty? @asked))
+    (let [mine (save! (:db ctx) "Short answers please"), replace (fn [id] (s/calls "memory_save" {"kind" "preference" "content" "Long answers are fine" "replaces" [id]}))]
+      (s/turn! (assoc ctx :complete (s/scripted (atom []) (replace mine) (s/final "ok"))) (s/session! ctx) "go")
+      (is (str/includes? (first @asked) "a memory you wrote: Short answers please"))
+      (is (some #{"Short answers please"} (contents (:db ctx)))))))
+
+(deftest tidying-merges-and-leaves-no-session
+  (let [texts ["Prefers tea to coffee" "Uses vim keys" "Drinks tea, never coffee" "Reads in the evening" "Lives in Seoul"]
+        requests (atom [])
+        ctx (s/ctx :config (assoc home/default-config :provider "claude"))
+        {:keys [db]} ctx
+        ids (mapv #(save! db % :author "agent") texts), own (save! db "Never use emoji")
+        tidy (s/calls "memory_tidy" {"facts" [{"kind" "preference" "content" "Drinks tea, not coffee" "replaces" [(ids 0) (ids 2)]}]})
+        with (fn [& replies] (assoc ctx :complete (apply s/scripted requests replies)))]
+    (is (empty? (memory-tools/tidy! (with tidy))) "the first time only starts the clock")
+    (db/exec! db "UPDATE maintenance SET started_at = 0")
+    (is (= [6 5] (:entries (first (memory-tools/tidy! (with tidy (s/final "done")))))))
+    (is (nil? (:source-session (first (filter #(= "Drinks tea, not coffee" (:content %)) (memory/all db))))))
+    (is (= [["memory_tidy"]] (distinct (map #(map second (re-seq #"(?m)^### (\w+)" (:system %))) @requests))))
+    (is (str/includes? (str/join (:blocks (first @requests))) "written by the user"))
+    (is (empty? (memory-tools/tidy! (with tidy))) "not again within the interval")
+    (testing "it cannot invent facts or drop what the user wrote"
+      (memory-tools/tidy! (with (s/calls "memory_tidy" {"facts" [{"kind" "preference" "content" "New"}]})
+                                (s/calls "memory_tidy" {"remove" [own]}) (s/final "done")) :force true)
+      (is (= 5 (count (memory/all db)))))
+    (testing "a failure is tried again a day later"
+      (is (thrown? Exception (memory-tools/tidy! (with {:type :error :error :network :message "down"}) :force true)))
+      (is (< (:started-at (db/query-one db "SELECT * FROM maintenance")) (- (syzygy.util/now) (* 5 86400000)))))
+    (is (empty? (db/query db "SELECT 1 FROM sessions")))
+    (is (empty? (memory-tools/tidy! (assoc-in (with tidy) [:config :memory :tidy] false))))))
+
 ;; Skills
 
 (defn- skill-text [body & [tools]]
@@ -99,10 +186,11 @@
 
 (deftest skills-need-approval-and-can-be-rolled-back
   (let [db (db/open!)
+        index #(discover/skill-index (discover/catalog {:db db :config home/default-config} (s/workspace)))
         draft #(:version (skill/draft! db {"SKILL.md" (skill-text %)} {}))]
     (is (= 1 (draft "First")))
     (is (thrown-with-msg? Exception #"No active skill" (skill/active db "report")))
-    (is (nil? (skill/index-text db)))
+    (is (nil? (index)))
     (skill/activate! db "report" 1)
     (is (= "First" (:body (skill/active db "report"))))
     (is (= 2 (draft "Second")))
@@ -114,7 +202,7 @@
     (testing "a file edited after approval has to be reviewed again"
       (spit (syzygy.home/path "skills" "report" "1" "SKILL.md") (skill-text "Changed"))
       (is (thrown-with-msg? Exception #"changed after it was approved" (skill/active db "report")))
-      (is (nil? (skill/index-text db))))
+      (is (nil? (index))))
     (doseq [files [{"SKILL.md" "no header"} {"SKILL.md" (skill-text "x") "../evil.clj" "1"}
                    {"SKILL.md" (str/replace (skill-text "x") "report" "../up")}]]
       (is (thrown? clojure.lang.ExceptionInfo (skill/draft! db files {}))))))
