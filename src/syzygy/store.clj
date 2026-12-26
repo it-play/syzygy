@@ -7,12 +7,12 @@
 
 ;; Sessions
 
-(defn create-session! [db {:keys [kind title provider workspace parent-id depth]}]
+(defn create-session! [db {:keys [kind title provider workspace parent-id depth agent model]}]
   (let [id (util/new-id "s"), now (util/now)]
     (db/insert! db :sessions
                 {:id id :kind (or kind "chat") :title (some-> title (util/one-line 80))
                  :provider provider :workspace (str workspace) :parent-id parent-id
-                 :depth (or depth 0) :boundary (util/random-hex 6)
+                 :depth (or depth 0) :agent agent :model model :boundary (util/random-hex 6)
                  :created-at now :updated-at now})
     id))
 
@@ -149,6 +149,12 @@
                 cached_tokens = cached_tokens + ?, output_tokens = output_tokens + ? WHERE id = ?"
             (or input 0) (or cached 0) (or output 0) turn-id))
 
+(defn add-tokens!
+  "Count what a tool used at the provider."
+  [db turn-id {:keys [input cached output]}]
+  (db/exec! db "UPDATE turns SET input_tokens = input_tokens + ?, cached_tokens = cached_tokens + ?, output_tokens = output_tokens + ? WHERE id = ?"
+            (or input 0) (or cached 0) (or output 0) turn-id))
+
 (defn request-cancel! [db session-id]
   (pos? (db/exec! db "UPDATE turns SET cancel_requested = 1
                       WHERE session_id = ? AND status IN ('running', 'awaiting')" session-id)))
@@ -222,7 +228,7 @@
   [db id status {:keys [risk reason by result]}]
   (= 1 (db/exec! db "UPDATE tool_calls SET status = ?, risk = coalesce(?, risk), reason = coalesce(?, reason),
                      decided_by = coalesce(?, decided_by), result = coalesce(?, result),
-                     finished_at = CASE WHEN ? IN ('denied', 'error') THEN ? END
+                     finished_at = CASE WHEN ? IN ('denied', 'error', 'done') THEN ? END
                      WHERE id = ? AND status IN ('requested', 'awaiting')"
                  status (some-> risk name) reason by result status (util/now) id)))
 
@@ -236,8 +242,30 @@
   (db/exec! db "UPDATE tool_calls SET status = ?, result = ?, finished_at = ?
                 WHERE id = ? AND status = 'running'" status result (util/now) id))
 
-(defn awaiting-calls [db]
+(defn claim-task!
+  "True when a periodic task is due. Then no other process gets it until the next time. The first
+  call only starts the clock."
+  [db task interval-ms]
+  (db/with-tx db
+    (let [now (util/now)]
+      (if (db/query-one db "SELECT 1 FROM maintenance WHERE task = ?" task)
+        (pos? (db/exec! db "UPDATE maintenance SET started_at = ?, finished_at = NULL WHERE task = ? AND started_at <= ?"
+                        now task (- now interval-ms)))
+        (do (db/insert! db :maintenance {:task task :started-at now}) false)))))
+
+(defn postpone-task!
+  "After a failure, make a task due again in a day instead of after its whole interval."
+  [db task interval-ms]
+  (db/exec! db "UPDATE maintenance SET started_at = ? WHERE task = ?" (+ (- (util/now) interval-ms) (* 24 60 60 1000)) task))
+
+(defn finish-task! [db task note]
+  (db/exec! db "UPDATE maintenance SET finished_at = ?, note = ? WHERE task = ?" (util/now) note task))
+
+(defn- waiting [db condition]
   (map parse-call
-       (db/query db "SELECT c.*, s.title AS session_title FROM tool_calls c JOIN sessions s ON s.id = c.session_id
-                     JOIN turns t ON t.id = c.turn_id
-                     WHERE c.status = 'awaiting' AND t.status = 'awaiting' ORDER BY c.created_at")))
+       (db/query db (str "SELECT c.*, s.title AS session_title FROM tool_calls c JOIN sessions s ON s.id = c.session_id
+                          JOIN turns t ON t.id = c.turn_id
+                          WHERE c.status = 'awaiting' AND t.status = 'awaiting' AND c.name " condition " 'ask_user' ORDER BY c.created_at"))))
+
+(defn awaiting-calls [db] (waiting db "<>"))
+(defn awaiting-questions [db] (waiting db "="))

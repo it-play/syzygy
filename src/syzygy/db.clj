@@ -209,7 +209,38 @@
        duration_ms INTEGER,
        input_tokens INTEGER,
        output_tokens INTEGER,
-       checked_at INTEGER NOT NULL)"]])
+       checked_at INTEGER NOT NULL)"]
+
+   ["ALTER TABLE sessions ADD COLUMN agent TEXT"
+    "ALTER TABLE sessions ADD COLUMN model TEXT"
+    "ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0"
+    "CREATE INDEX sessions_parent ON sessions(parent_id)"
+    ;; What a model replaced or removed, so that the user can bring it back for a while.
+    "CREATE TABLE memory_archive (
+       id TEXT PRIMARY KEY,
+       kind TEXT NOT NULL,
+       project TEXT,
+       content TEXT NOT NULL,
+       author TEXT NOT NULL,
+       source_session TEXT,
+       created_at INTEGER NOT NULL,
+       archived_at INTEGER NOT NULL,
+       replaced_by TEXT)"
+    ;; Not linked to sessions, because the files have to go before the row does.
+    "CREATE TABLE worktrees (
+       id TEXT PRIMARY KEY,
+       session_id TEXT NOT NULL,
+       repository TEXT NOT NULL,
+       path TEXT NOT NULL,
+       branch TEXT NOT NULL,
+       base TEXT NOT NULL,
+       origin TEXT NOT NULL,
+       created_at INTEGER NOT NULL)"
+    "CREATE TABLE maintenance (
+       task TEXT PRIMARY KEY,
+       started_at INTEGER NOT NULL,
+       finished_at INTEGER,
+       note TEXT)"]])
 
 (defn- migrate! [db]
   (with-tx db
