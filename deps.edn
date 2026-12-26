@@ -1,9 +1,15 @@
 {:paths ["src"]
- :deps {org.clojure/clojure   {:mvn/version "1.12.8"}
-        org.clojure/data.json {:mvn/version "2.5.2"}}
+ :deps {org.clojure/clojure                 {:mvn/version "1.12.8"}
+        org.clojure/data.json               {:mvn/version "2.5.2"}
+        com.github.seancorfield/next.jdbc   {:mvn/version "1.4.72"}
+        org.xerial/sqlite-jdbc              {:mvn/version "3.55.0.0"}
+        org.slf4j/slf4j-nop                 {:mvn/version "2.0.17"}
+        org.babashka/sci                    {:mvn/version "0.15.60"}}
  :aliases
- {:run   {:main-opts ["-m" "syzygy.cli"]}
+ {:run   {:main-opts ["-m" "syzygy.cli"]
+          :jvm-opts ["--enable-native-access=ALL-UNNAMED"]}
   :test  {:extra-paths ["test"]
+          :jvm-opts ["--enable-native-access=ALL-UNNAMED"]
           :main-opts ["-m" "syzygy.test-runner"]}
   :build {:deps {io.github.clojure/tools.build {:mvn/version "0.10.14"}}
           :ns-default build}}}
