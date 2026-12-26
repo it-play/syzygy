@@ -8,6 +8,7 @@
             [syzygy.autostart :as autostart]
             [syzygy.db :as db]
             [syzygy.home :as home]
+            [syzygy.invoke :as invoke]
             [syzygy.runtime :as runtime]
             [syzygy.schedule :as schedule]
             [syzygy.server :as server]
@@ -33,8 +34,7 @@
     (try
       (let [session-id (store/create-session! db {:kind "job" :title job-name :provider provider :workspace workspace})]
         (schedule/link-run! db id session-id)
-        (let [result (agent/run-turn! ctx session-id
-                                      (str prompt "\n\n(Scheduled for " (schedule/format-time scheduled-for zone) ")"))]
+        (let [result (invoke/run! ctx session-id (str prompt "\n\n(Scheduled for " (schedule/format-time scheduled-for zone) ")"))]
           (schedule/settle-run! db id result)
           (log "run " id " " (name (:status result)))))
       (catch Exception e
@@ -71,6 +71,16 @@
       (when-let [run (schedule/claim-run! db (util/now))]
         (start-work! ctx #(run-job! ctx run))
         (recur)))))
+
+(def ^:private upkeep-interval (* 10 60 1000))
+
+(defn- keep-up!
+  "Start the upkeep when nothing else is running. It decides itself whether anything is due."
+  [{:keys [db ^Semaphore workers next-upkeep] :as ctx} capacity]
+  (when (and (>= (util/now) @next-upkeep) (= capacity (.availablePermits workers))
+             (nil? (db/query-one db "SELECT 1 FROM turns WHERE status = 'running'")))
+    (reset! next-upkeep (+ (util/now) upkeep-interval))
+    (start-work! ctx #(doseq [line (runtime/upkeep! ctx)] (log line)))))
 
 (defn- lock-home!
   "Allow one daemon for each home directory. The lock ends with the process."
@@ -112,7 +122,7 @@
   (let [lock (lock-home!)
         {:keys [db config] :as ctx} (runtime/open! {:approve runtime/defer-all})
         workers (max 1 (get-in config [:daemon :workers]))
-        ctx (assoc ctx :workers (Semaphore. workers) :resuming (atom #{}))
+        ctx (assoc ctx :workers (Semaphore. workers) :resuming (atom #{}) :next-upkeep (atom 0))
         token (util/random-hex 32)
         {:keys [port stop]} (server/start! ctx {:port (get-in config [:daemon :port]) :owner-token token
                                                 :start-work #(start-work! ctx %)})]
@@ -122,7 +132,7 @@
     (schedule/interrupt-runs! db)
     (log "started, pid " (.pid (ProcessHandle/current)) ", port " port)
     (loop []
-      (try (tick! ctx) (catch Exception e (log "error: " e)))
+      (try (tick! ctx) (keep-up! ctx workers) (catch Exception e (log "error: " e)))
       (Thread/sleep 1000)
       (recur))
     lock))

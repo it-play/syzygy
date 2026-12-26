@@ -13,13 +13,17 @@
        "  syzygy verify [provider]        Test providers with real requests\n\n"
        "  syzygy chat [provider]          Start a conversation (--resume ID continues one)\n"
        "  syzygy run [provider] <prompt>  Run one task with tools (--session ID continues one)\n"
-       "  syzygy session <action>         List, show, cancel or delete sessions\n"
-       "  syzygy memory <action>          List, search, add, edit or delete memories\n"
-       "  syzygy skill <action>           Review, approve, draft or roll back skills\n\n"
+       "  syzygy session <action>         List, show, cancel, keep or delete sessions\n"
+       "  syzygy worktree <action>        List or remove separate checkouts\n"
+       "  syzygy cleanup [action]         Delete what is old now, or change when that happens\n"
+       "  syzygy memory <action>          List, search, add, edit, tidy or delete memories\n"
+       "  syzygy skill <action>           Review, approve, draft or roll back skills\n"
+       "  syzygy tools                    List the tools that the agent can use\n\n"
        "  syzygy daemon <action>          Start, stop or check the background process, also at login\n"
        "  syzygy job <action>             Manage scheduled jobs\n"
-       "  syzygy approvals                List calls that wait for approval\n"
-       "  syzygy approve|deny <id>        Decide one of them\n"
+       "  syzygy approvals                List calls and questions that wait for you\n"
+       "  syzygy approve|deny <id>        Decide about a call\n"
+       "  syzygy answer <id>              Answer a question\n"
        "  syzygy client <action>          Manage access for other clients\n"
        "  syzygy attach <session>         Follow a session through the daemon\n\n"
        "Providers: " (str/join ", " (keys provider/providers))))
@@ -49,7 +53,7 @@
 
 (def ^:private agent-commands
   #{"chat" "run" "session" "memory" "skill" "job" "approvals" "approve" "deny"
-    "daemon" "client" "attach" "verify"})
+    "daemon" "client" "attach" "verify" "worktree" "cleanup" "tools" "answer"})
 
 (defn run [[cmd id & args]]
   (cond

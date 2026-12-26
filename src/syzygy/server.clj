@@ -8,6 +8,7 @@
   (:require [clojure.string :as str]
             [syzygy.agent :as agent]
             [syzygy.db :as db]
+            [syzygy.invoke :as invoke]
             [syzygy.runtime :as runtime]
             [syzygy.schedule :as schedule]
             [syzygy.store :as store]
@@ -58,6 +59,11 @@
    "approval.list" (fn [{:keys [db]} _]
                      (map #(select-keys % [:id :session-id :session-title :name :args :reason :created-at])
                           (store/awaiting-calls db)))
+   "question.list" (fn [{:keys [db]} _]
+                     (for [{:keys [args] :as call} (store/awaiting-questions db)]
+                       (assoc (select-keys call [:id :session-id :session-title :created-at]) :questions (get args "questions"))))
+   "command.list" (fn [{:keys [db] :as ctx} {:strs [session_id]}]
+                    (invoke/commands ctx (:workspace (require-session db session_id))))
    "job.list" (fn [{:keys [db]} _] (schedule/jobs db))
    "job.runs" (fn [{:keys [db]} {:strs [job_id]}] (schedule/runs db (:id (schedule/job db job_id)) 50))})
 
@@ -76,8 +82,9 @@
                     (store/recover! db)
                     (when (store/active-turn db session_id)
                       (util/fail! "The session already has a turn in progress"))
-                    (let [after (store/last-event-seq db session_id)]
-                      (in-background! ctx #(agent/run-turn! ctx session_id text))
+                    (let [prepared (invoke/prepare ctx (store/session db session_id) text)
+                          after (store/last-event-seq db session_id)]
+                      (in-background! ctx #(agent/run-turn! ctx session_id text prepared))
                       {:accepted true :after after}))
    "session.resume" (fn [{:keys [db] :as ctx} {:strs [session_id]}]
                       (require-session db session_id)
@@ -93,7 +100,10 @@
                           (util/fail! "decision must be approve or deny"))
                         (agent/resolve-approval! ctx id {:decision (keyword decision) :scope (keyword scope)
                                                          :reason reason :by (:name client)})
-                        {:resolved true})})
+                        {:resolved true})
+   "question.answer" (fn [{:keys [client] :as ctx} {:strs [id answers]}]
+                       (agent/answer-question! ctx id answers (:name client))
+                       {:answered true})})
 
 (defn handle-rpc [ctx client {:strs [id method params]}]
   (let [reply #(merge {:jsonrpc "2.0" :id id} %)

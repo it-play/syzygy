@@ -38,7 +38,7 @@
             "tool.finished" (when-not (= status "done")
                               (say indent "! " name " " status ": " (util/one-line result 200)))
             "approval.requested" (when-not own? (say indent "? " (call-line name args)))
-            "subagent.started" (say "  + subagent " from ": " (util/one-line goal 100))
+            "subagent.started" (say "  + subagent " from ": " (when-let [agent (:agent data)] (str agent ": ")) (util/one-line goal 100))
             "context.compacted" (say (if failed
                                        (str "  (could not shorten the conversation: " failed ")")
                                        (str "  (conversation shortened to about " after " tokens)")))
@@ -48,5 +48,5 @@
                                 "error" (say "Error: " error)
                                 "cancelled" (say "Cancelled.")
                                 nil))
-            "turn.suspended" (when own? (say "Waiting for approval. See: syzygy approvals"))
+            "turn.suspended" (when own? (say "Waiting for your decision. See: syzygy approvals"))
             nil))))))

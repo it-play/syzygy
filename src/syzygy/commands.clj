@@ -4,19 +4,27 @@
             [syzygy.agent :as agent]
             [syzygy.attach :as attach]
             [syzygy.chat :as chat]
+            [syzygy.cleanup :as cleanup]
             [syzygy.daemon :as daemon]
             [syzygy.db :as db]
+            [syzygy.discover :as discover]
             [syzygy.home :as home]
+            [syzygy.invoke :as invoke]
             [syzygy.memory :as memory]
+            [syzygy.memory-tools :as memory-tools]
+            [syzygy.policy :as policy]
             [syzygy.provider :as provider]
+            [syzygy.question :as question]
             [syzygy.render :as render]
             [syzygy.runtime :as runtime]
             [syzygy.schedule :as schedule]
             [syzygy.server :as server]
             [syzygy.skill :as skill]
             [syzygy.store :as store]
+            [syzygy.tool :as tool]
             [syzygy.util :as util]
-            [syzygy.verify :as verify]))
+            [syzygy.verify :as verify]
+            [syzygy.worktree :as worktree]))
 
 (defn- parse-options
   "Separate --name value pairs and the given --flags from the other arguments. -- ends options."
@@ -65,38 +73,51 @@
   (if (contains? provider/providers (first args)) [(first args) (rest args)] [nil args]))
 
 (defn- chat [args]
-  (let [[{:keys [resume]} [provider & extra]] (parse-options args #{} #{:resume})]
-    (when extra (usage! "chat [provider] [--resume ID]"))
+  (let [[{:keys [resume worktree]} [provider & extra]] (parse-options args #{:worktree} #{:resume})]
+    (when (or extra (and resume worktree)) (usage! "chat [provider] [--worktree | --resume ID]"))
     (with-runtime {:approve (chat/approver)}
       (fn [ctx]
         (chat/run! ctx {:provider (when-not resume (runtime/choose-provider (:config ctx) provider))
-                        :workspace (home/workspace) :session-id resume})))))
+                        :workspace (home/workspace) :session-id resume :worktree worktree})))))
 
 (defn- run [args]
-  (let [[{:keys [session]} args] (parse-options args #{} #{:session})
+  (let [[{:keys [session worktree]} args] (parse-options args #{:worktree} #{:session})
         [provider words] (provider-first args)
         prompt (if (= ["-"] words) (slurp *in*) (str/join " " words))]
-    (when (str/blank? prompt) (usage! "run [provider] [--session ID] <prompt>"))
+    (when (or (str/blank? prompt) (and session worktree)) (usage! "run [provider] [--worktree | --session ID] <prompt>"))
     (with-runtime {:approve (if (and (terminal?) (not= ["-"] words)) (chat/approver) runtime/unattended)}
       (fn [{:keys [db config] :as ctx}]
         (let [id (if session
                    (:id (store/find-session db session))
                    (store/create-session! db {:provider (runtime/choose-provider config provider)
                                               :workspace (home/workspace)}))
-              result (chat/with-interrupt (assoc ctx :on-event (render/printer id)) #(agent/run-turn! % id prompt))]
+              _ (when worktree (render/say "Working in " (worktree/create! db id (home/workspace))))
+              result (chat/with-interrupt (assoc ctx :on-event (render/printer id)) #(invoke/run! % id prompt))]
           (render/say "Session " id)
+          (when worktree (some-> (worktree/finish! db id) render/say))
+          (cleanup/run-if-due! ctx)
           (if (= :done (:status result)) 0 1))))))
+
+(defn- delete! [db id]
+  (when-let [reason (cleanup/delete-session! db id)] (util/fail! (str "Not deleted: " reason)))
+  (cleanup/compact-file! db)
+  (print-lines ["Deleted"] nil))
 
 (defn- session [[action id & extra]]
   (with-db
     (fn [db]
       (let [find #(store/find-session db (or id (usage! (str "session " action " ID"))))]
-        (when extra (usage! "session list | show ID | cancel ID | delete ID"))
+        (when extra (usage! "session list | show ID | cancel ID | delete ID | keep ID | unkeep ID"))
         (case action
-          "list" (print-lines (for [{:keys [id kind provider status title]}
-                                    (store/sessions db {:kinds ["chat" "job" "review"] :limit 50})]
-                                (format "%s  %-6s  %-8s  %-11s  %s" id kind provider (or status "-") (or title "")))
-                              "No sessions")
+          "list" (let [config (home/config)]
+                   (print-lines (for [{:keys [id kind provider status title pinned] :as found}
+                                      (store/sessions db {:kinds ["chat" "job" "review"] :limit 50})
+                                      :let [left (cleanup/days-left config found)]]
+                                  (format "%s  %-6s  %-8s  %-11s  %-13s  %s" id kind provider (or status "-")
+                                          (cond (pos? pinned) "kept" left (str left " days left") :else "") (or title "")))
+                                "No sessions"))
+          ("keep" "unkeep") (do (db/exec! db "UPDATE sessions SET pinned = ? WHERE id = ?" (if (= action "keep") 1 0) (:id (find)))
+                                (print-lines [(if (= action "keep") "It will not be deleted automatically" "It can be deleted automatically again")] nil))
           "show" (let [{:keys [id provider workspace]} (find)
                        calls (store/calls-by-message db id)]
                    (println (str id "  " provider "  " workspace))
@@ -108,33 +129,85 @@
           "cancel" (if (agent/cancel-turn! {:db db} (:id (find)))
                      (print-lines ["Cancelling"] nil)
                      (util/fail! "The session is not running"))
-          "delete" (do (store/delete-session! db (:id (find))) (print-lines ["Deleted"] nil))
-          (usage! "session list | show ID | cancel ID | delete ID"))))))
+          "delete" (delete! db (:id (find)))
+          (usage! "session list | show ID | cancel ID | delete ID | keep ID | unkeep ID"))))))
+
+(defn- worktrees [args]
+  (let [[{:keys [force]} [action id & extra]] (parse-options args #{:force} #{})
+        usage #(usage! "worktree list | remove ID [--force]")]
+    (when extra (usage))
+    (with-db
+      (fn [db]
+        (case action
+          "list" (print-lines (for [{:keys [id path branch session-id] :as found} (worktree/all db)]
+                                (str id "  " session-id "  " branch "\n  " path "\n  "
+                                     (if-let [reason (worktree/unsaved found)] (str "has " reason) "nothing to lose")))
+                              "No worktrees")
+          "remove" (let [found (or (first (filter #(= id (:id %)) (worktree/all db))) (util/fail! (str "No worktree " id)))]
+                     (when-let [reason (worktree/remove! db found :force force)]
+                       (util/fail! (str "Not removed: it has " reason ". --force removes it anyway.")))
+                     (print-lines ["Removed"] nil))
+          (usage))))))
+
+(defn- cleanup-command [[action value & extra]]
+  (let [usage #(usage! "cleanup [preview | on | off | days N]")
+        show (fn [] (let [{:keys [enabled days]} (:cleanup (home/config))]
+                      (str "Automatic cleanup: " (if enabled (str "on, after " days " days without use") "off"))))
+        report (fn [title {:keys [kept] :as result}]
+                 (print-lines (cons (str title " " (cleanup/summary result)) (map #(str "Kept " %) kept)) nil))]
+    (when (or extra (and value (not= action "days"))) (usage))
+    (case action
+      ("on" "off") (do (home/set-setting! :cleanup :enabled (= action "on")) (print-lines [(show)] nil))
+      "days" (let [days (number value "the days")]
+               (when-not (pos? days) (usage))
+               (home/set-setting! :cleanup :days days)
+               (print-lines [(show)] nil))
+      "preview" (with-db #(do (println (show)) (report "Would delete:" (cleanup/run! {:db % :config (home/config)} :preview true))))
+      nil (with-db #(do (println (show)) (report "Deleted:" (cleanup/run! {:db % :config (home/config)}))))
+      (usage))))
 
 ;; Memory
 
 (defn- memories [[action & args]]
   (let [[{:keys [kind]} args] (parse-options args #{} #{:kind})
-        text (str/join " " args)]
-    (with-db
-      (fn [db]
-        (case action
-          "list" (print-lines (for [{:keys [project] :as m} (memory/all db)]
-                                (str (memory/line m) (when project (str "  [" project "]"))))
-                              "No memories")
-          "search" (print-lines (map memory/line (memory/search db (home/workspace) text 20)) "No matches")
-          "add" (print-lines [(str "Saved " (memory/save! db {:kind (or kind "preference") :content text
-                                                              :workspace (home/workspace)}))] nil)
-          "edit" (do (memory/edit! db (first args) (str/join " " (rest args))) (print-lines ["Saved"] nil))
-          "delete" (do (memory/delete! db (first args)) (print-lines ["Deleted"] nil))
-          (usage! "memory list | search WORDS | add [--kind preference|project] TEXT | edit ID TEXT | delete ID"))))))
+        text (str/join " " args)
+        config (home/config)]
+    (if (= action "tidy")
+      (with-runtime {}
+        (fn [ctx]
+          (print-lines (map memory-tools/tidy-text (memory-tools/tidy! ctx :force true :provider (runtime/choose-provider config (or (first args) (:provider config)))))
+                       "No memories")))
+      (with-db
+        (fn [db]
+          (case action
+            "list" (let [memories (memory/all db), usage (into {} (map (juxt :project identity)) (memory/usage config memories))]
+                     (print-lines (for [[project found] (sort-by key (group-by :project memories))
+                                        text (cons (str (or project "Everywhere") ": " (memory/usage-text (usage project))) (map memory/line found))]
+                                    text)
+                                  "No memories"))
+            "search" (print-lines (map memory/line (memory/search db (home/workspace) text 20)) "No matches")
+            "add" (print-lines [(str "Saved " (memory/save! db config {:kind (or kind "preference") :content text
+                                                                       :workspace (home/workspace)}))] nil)
+            "edit" (do (memory/edit! db config (first args) (str/join " " (rest args))) (print-lines ["Saved"] nil))
+            "delete" (do (memory/delete! db (first args)) (cleanup/compact-file! db) (print-lines ["Deleted"] nil))
+            "history" (print-lines (for [{:keys [id content replaced-by]} (memory/archived db)]
+                                     (str "- " content " (" id (if replaced-by (str ", replaced by " replaced-by) ", removed") ")"))
+                                   "Nothing was replaced or removed")
+            "restore" (do (memory/restore! db config (first args)) (print-lines ["Restored"] nil))
+            (usage! (str "memory list | search WORDS | add [--kind preference|project] TEXT | edit ID TEXT | delete ID\n"
+                         "                     | tidy [provider] | history | restore ID"))))))))
 
 ;; Skills
 
 (defn- skill-list [db]
-  (print-lines (for [{:keys [name version status author note]} (skill/all db)]
-                 (format "%-24s  v%-3d  %-8s  %-5s  %s" name version status author (or note "")))
-               "No skills"))
+  (let [{:keys [skills agents warnings]} (discover/catalog {:db db :config (home/config)} (home/workspace))]
+    (print-lines (concat (for [{:keys [name version status author note]} (skill/all db)]
+                           (format "%-24s  v%-3d  %-8s  %-5s  %s" name version status author (or note "")))
+                         (for [{:keys [name kind origin file]} (concat (vals skills) (vals agents)) :when file]
+                           (format "%-24s  %-5s %-8s  %s" name (clojure.core/name kind) (clojure.core/name origin) file)))
+                 "No skills")
+    (doseq [warning warnings] (render/say "Warning: " warning))
+    0))
 
 (defn- skill-show [db name version]
   (let [version (or version (:version (last (skill/versions db name))) (util/fail! (str "No skill " name)))
@@ -224,20 +297,52 @@
 (defn- approvals [_]
   (with-db
     (fn [db]
-      (print-lines (for [{:keys [id session-id session-title name args reason]} (store/awaiting-calls db)]
-                     (str id "  " session-id " (" session-title ")\n  " (render/call-line name args) "\n  " reason))
-                   "No pending approvals"))))
+      (print-lines (concat (for [{:keys [id session-id session-title name args reason]} (store/awaiting-calls db)]
+                             (str id "  " session-id " (" session-title ")\n  " (render/call-line name args) "\n  " reason))
+                           (for [{:keys [id session-id session-title args]} (store/awaiting-questions db)]
+                             (str id "  " session-id " (" session-title ")\n  asks: " (tool/subject question/tool args)
+                                  "\n  syzygy answer " id)))
+                   "No pending approvals or questions"))))
+
+(defn- continues []
+  (println (if (daemon/info) "Recorded. The daemon continues the session."
+               "Recorded. The session continues when the daemon runs: syzygy daemon start"))
+  0)
+
+(defn- answer [[id & texts]]
+  (when-not id (usage! "answer ID [ANSWER for each question]"))
+  (with-db
+    (fn [db]
+      (let [questions (or (some #(when (= id (:id %)) (get-in % [:args "questions"])) (store/awaiting-questions db))
+                          (util/fail! (str "No question is waiting for " id)))]
+        (when (if (seq texts) (not= (count texts) (count questions)) (not (terminal?)))
+          (util/fail! (str "Give one answer for each of the " (count questions) " questions") {:exit 2}))
+        (if-let [answers (if (seq texts)
+                           (mapv question/parse-answer questions texts)
+                           (question/ask-in-terminal questions render/say
+                                                     (fn [prompt] (binding [*out* *err*] (print prompt) (flush)) (read-line))))]
+          (do (agent/answer-question! {:db db} id answers "user") (continues))
+          (util/fail! "Not answered"))))))
 
 (defn- decide [decision args]
   (let [[{:keys [session]} [id & words]] (parse-options args #{:session} #{})]
     (when-not id (usage! (str (name decision) " ID")))
     (with-db
       (fn [db]
-        (agent/resolve-approval! {:db db} id {:decision decision :scope (when session :session)
-                                              :reason (not-empty (str/join " " words)) :by "user"})
-        (println (if (daemon/info) "Recorded. The daemon continues the session."
-                     "Recorded. The session continues when the daemon runs: syzygy daemon start"))
-        0))))
+        (agent/resolve-approval! {:db db :tools (tool/registry runtime/built-in-tools)}
+                                 id {:decision decision :scope (when session :session)
+                                     :reason (not-empty (str/join " " words)) :by "user"})
+        (continues)))))
+
+(defn- list-tools [[extra]]
+  (when extra (usage! "tools"))
+  (with-runtime {}
+    (fn [{:keys [tools config]}]
+      (doseq [[title found] (tool/grouped tools)]
+        (println (str "\n" title))
+        (doseq [{:keys [name risk description]} found]
+          (println (format "  %-20s  %-14s  %s" name (policy/usual config risk) (util/one-line description 110)))))
+      0)))
 
 ;; Daemon and clients
 
@@ -283,7 +388,7 @@
   (with-db #(verify/run! % (if provider [(runtime/choose-provider {} provider)] (keys provider/providers)))))
 
 (def commands
-  {"chat" chat "run" run "session" session "memory" memories "skill" skills "job" jobs
+  {"chat" chat "run" run "session" session "worktree" worktrees "cleanup" cleanup-command "tools" list-tools "answer" answer "memory" memories "skill" skills "job" jobs
    "approvals" approvals "approve" #(decide :approve %) "deny" #(decide :deny %)
    "daemon" daemon "client" clients "attach" attach "verify" verify})
 

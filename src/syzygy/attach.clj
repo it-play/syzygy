@@ -3,6 +3,7 @@
   another client has to do."
   (:refer-clojure :exclude [run!])
   (:require [clojure.string :as str]
+            [syzygy.question :as question]
             [syzygy.render :refer [call-line printer say]]
             [syzygy.util :as util])
   (:import [java.net URI]
@@ -74,6 +75,13 @@
     (call! daemon "approval.resolve" {:id id :decision decision})
     true))
 
+(defn- answer!
+  "Ask the user the questions of a call. Returns true when they answered."
+  [daemon {:keys [id questions]}]
+  (when-let [answers (question/ask-in-terminal questions say (fn [prompt] (binding [*out* *err*] (print prompt) (flush)) (read-line)))]
+    (call! daemon "question.answer" {:id id :answers answers})
+    true))
+
 (defn- watch!
   "Show events until the turn ends, or until it waits for a decision the user put off."
   [daemon session-id show after]
@@ -86,6 +94,7 @@
                    "turn.started" nil
                    "approval.requested" (do (show event)
                                             (when-not (approve! daemon data) (reset! undecided? true)))
+                   "question.asked" (when-not (answer! daemon data) (reset! undecided? true))
                    "turn.suspended" (when @undecided? (show event) :stop)
                    "turn.finished" (do (show event) :stop)
                    (show event)))))))
@@ -95,8 +104,11 @@
   [daemon session-id after]
   (let [show (printer session-id)
         {:strs [turn last-event]} (call! daemon "session.get" {:session_id session-id})
-        pending (when (= "awaiting" (get turn "status"))
-                  (filter #(= session-id (get % "session-id")) (call! daemon "approval.list" {})))]
+        waiting (fn [method decide!]
+                  (when (= "awaiting" (get turn "status"))
+                    (for [call (call! daemon method {}) :when (= session-id (get call "session-id"))]
+                      #(decide! daemon (update-keys call keyword)))))
+        pending (concat (waiting "approval.list" approve!) (waiting "question.list" answer!))]
     (loop [after after]
       (when (< after last-event)
         (when-let [events (seq (call! daemon "event.list" {:session_id session-id :after after :limit 500}))]
@@ -105,7 +117,7 @@
             (show event))
           (recur (get (last events) "seq")))))
     (when (if (seq pending)
-            (every? true? (mapv #(approve! daemon (update-keys % keyword)) pending))
+            (every? true? (mapv #(%) pending))
             (= "running" (get turn "status")))
       (watch! daemon session-id show last-event))
     (loop []

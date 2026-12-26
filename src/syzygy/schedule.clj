@@ -212,7 +212,7 @@
 ;; Tools
 
 (def ^:private schedule-create
-  {:name "schedule_create" :risk :admin
+  {:name "schedule_create" :group :jobs :risk :admin
    :description "Schedule a prompt to run later in its own session, without this conversation. Needs the daemon (syzygy daemon start)."
    :schema (tool/object "name" (tool/string "Short name")
                         "prompt" (tool/string "Complete instructions for the run")
@@ -226,7 +226,7 @@
             (str "Created. " (describe (job db id)))))})
 
 (def ^:private schedule-list
-  {:name "schedule_list" :risk :read :parallel? true
+  {:name "schedule_list" :group :jobs :risk :read :parallel? true
    :description "List scheduled jobs and the result of their last run."
    :schema (tool/object)
    :run (fn [{:keys [db]} _]
@@ -237,7 +237,7 @@
               "No jobs"))})
 
 (def ^:private schedule-cancel
-  {:name "schedule_cancel" :risk :admin
+  {:name "schedule_cancel" :group :jobs :risk :admin
    :description "Cancel a scheduled job."
    :schema (tool/object "id" (tool/string "Job id"))
    :subject #(get % "id")
