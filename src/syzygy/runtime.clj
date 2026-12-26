@@ -3,22 +3,34 @@
   (:require [clojure.string :as str]
             [syzygy.agent :as agent]
             [syzygy.cancel :as cancel]
+            [syzygy.cleanup :as cleanup]
             [syzygy.db :as db]
             [syzygy.delegate :as delegate]
             [syzygy.home :as home]
             [syzygy.mcp :as mcp]
+            [syzygy.memory-tools :as memory-tools]
             [syzygy.model :as model]
             [syzygy.prompt :as prompt]
             [syzygy.provider :as provider]
+            [syzygy.question :as question]
             [syzygy.schedule :as schedule]
             [syzygy.skill :as skill]
             [syzygy.skill-tools :as skill-tools]
             [syzygy.store :as store]
             [syzygy.tool :as tool]
             [syzygy.tools :as tools]
-            [syzygy.util :as util]))
+            [syzygy.util :as util]
+            [syzygy.web :as web]))
 
-(def built-in-tools (concat tools/all skill-tools/all schedule/tools [delegate/tool]))
+(def built-in-tools
+  (concat tools/all web/all [question/tool] memory-tools/all skill-tools/all [delegate/tool] schedule/tools))
+
+(defn- offered
+  "A rule that denies a tool as a whole also hides it from the model."
+  [{:keys [rules]} tools]
+  (remove (fn [{:keys [name]}]
+            (some #(and (= :deny (:action %)) (nil? (:match %)) (util/glob-match? (:tool %) name)) rules))
+          tools))
 
 (defn choose-provider
   "The named provider, or the default from config.edn."
@@ -42,17 +54,34 @@
         _ (home/sweep-temp!)
         servers (mcp/connect-all! (:mcp config))
         root (cancel/token)
+        background (atom [])
         stop #(do (cancel/cancel! root :shutdown) ((:close servers)))
         hook (Thread. ^Runnable stop)]
     (.addShutdownHook (Runtime/getRuntime) hook)
     {:db db :config config :complete model/complete! :cancel root
-     :tools (tool/registry (concat built-in-tools (:tools servers)))
+     :tools (tool/registry (offered config (concat built-in-tools (:tools servers))))
      :approve (or approve unattended) :on-event on-event
-     :warnings (:warnings servers)
+     :warnings (:warnings servers) :background background
      :close (fn []
               (stop)
+              ;; They still have to record that they were cancelled.
+              (doseq [work @background] (deref work 5000 nil))
               (try (.removeShutdownHook (Runtime/getRuntime) hook) (catch IllegalStateException _))
               (db/close! db))}))
+
+(defn upkeep!
+  "Work that is due once in a while: deleting what is old and tidying memories. Returns what was
+  done as text for the user. Problems must not disturb anything else."
+  [ctx]
+  (let [attempt #(try (%) (catch Exception _ nil))
+        {:keys [deleted] :as cleaned} (attempt #(cleanup/run-if-due! ctx))]
+    (concat (when (some pos? (vals deleted)) [(str "Deleted after " (get-in ctx [:config :cleanup :days]) " days without use: " (cleanup/summary cleaned))])
+            (map #(str "Tidied memories. " (memory-tools/tidy-text %)) (attempt #(memory-tools/tidy! ctx))))))
+
+(defn start-upkeep!
+  "Do the upkeep in the background and pass each result to report."
+  [{:keys [background] :as ctx} report]
+  (swap! background conj (future (run! report (upkeep! ctx)))))
 
 (def ^:private draft-request
   "Turn the work below into a reusable skill. Extract the general procedure: when it applies, the steps in order, the commands and tool calls that worked, what the user corrected, the pitfalls with their causes, and how to check the result. Leave out names, dates and anything that belongs only to this case. Add scripts only for steps that are purely mechanical. Then submit it with skill_propose exactly once. If there is no procedure worth repeating, do not submit anything and say why.")

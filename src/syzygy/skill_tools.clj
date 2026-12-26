@@ -2,33 +2,34 @@
   "Tools that let the model load, run and propose skills."
   (:require [clojure.string :as str]
             [syzygy.agent :as agent]
+            [syzygy.discover :as discover]
             [syzygy.script :as script]
             [syzygy.skill :as skill]
+            [syzygy.store :as store]
             [syzygy.tool :as tool]
             [syzygy.util :as util]))
 
 (def ^:private skill-name (tool/string "Skill name"))
 
 (def ^:private skill-view
-  {:name "skill_view" :risk :read :parallel? true
-   :description "Load the instructions of a skill, or one of its scripts."
-   :schema (tool/object "name" skill-name "script?" (tool/string "Script file name"))
+  {:name "skill_view" :group :skills :risk :read :parallel? true
+   :description "Load the instructions of a skill, or one of the files that belong to it."
+   :schema (tool/object "name" skill-name "file?" (tool/string "File of the skill, such as references/api.md"))
    :subject #(get % "name")
-   :run (fn [{:keys [db session]} {:strs [name script]}]
-          (let [{:keys [body files version tools] :as found} (skill/active db name)
-                scripts (keep #(second (re-matches #"scripts/(.*)" %)) (keys files))]
-            (if script
-              (or (get files (str "scripts/" script)) (util/fail! (str "No script " script " in " name)))
-              (do (skill/record-use! db found (:id session) "view" nil)
-                  (str "# " name " v" version "\n\n" body
-                       (when (seq scripts)
-                         (str "\n\nScripts (run with skill_run): " (str/join ", " scripts)
-                              "\nTools they may call: " (if (seq tools) (str/join ", " tools) "none"))))))))})
+   :run (fn [{:keys [db session] :as ctx} {:strs [name file]}]
+          (let [{:keys [origin model?] :as found} (discover/skill ctx (:workspace session) name)]
+            (when-not model? (util/fail! (str "Only the user can start this skill, with /" name)))
+            ;; It came with a repository, so it must not change what later sessions remember unasked.
+            (when (= origin :project) (store/taint! db (:id session)))
+            (if file
+              (discover/skill-file found file)
+              (do (when (= origin :syzygy) (skill/record-use! db found (:id session) "view" nil))
+                  (discover/skill-text found)))))})
 
 (def ^:private skill-run
   ;; The user reviewed the script, and every tool it calls still goes through the policy.
-  {:name "skill_run" :risk :read :untrusted? true :timeout-ms (* 30 60 1000)
-   :description "Run a script that belongs to a skill. Returns its value and printed output."
+  {:name "skill_run" :group :skills :risk :read :untrusted? true :timeout-ms (* 30 60 1000)
+   :description "Run a script of a skill whose instructions name skill_run. Returns its value and printed output."
    :schema (tool/object "name" skill-name
                         "script" (tool/string "Script file name")
                         "input?" {"type" "object" "description" "Available to the script as input"})
@@ -52,7 +53,7 @@
                 (throw e)))))})
 
 (def ^:private skill-propose
-  {:name "skill_propose" :risk :state
+  {:name "skill_propose" :group :skills :risk :state
    :description "Submit a draft of a new skill, or of a new version of an existing one. The user reviews it before it can be used. Write general instructions, not a log of what happened."
    :schema (tool/object
             "name" (tool/string "Lowercase letters, digits and hyphens")

@@ -1,11 +1,17 @@
 (ns syzygy.tool
   "Tool definitions. A tool is a map:
     :name, :description, :schema  shown to the model
+    :group       where it is listed; one of groups
     :risk        :read, :write, :exec, :state, :external or :admin; decides the default policy
     :untrusted?  its output comes from outside the conversation
     :parallel?   safe to run at the same time as other parallel calls
     :subject     args -> the text that policy rules match and approvals show
-    :assess      ctx, args -> {:deny reason}, {:ask reason} or nil; with :always? no rule lifts the question
+    :assess      ctx, args -> nil or what is special about this call:
+                   {:deny reason}     refuse it
+                   {:ask reason}      ask, unless a rule with :match allows it; with :always? ask in any case
+                   {:confirm reason}  ask, unless a rule or an approval for the session allows it
+    :grant       args -> what an approval for the session covers; the same subject by default
+    :question?   answered by the user instead of being run
     :run         ctx, args -> text or data
     :timeout-ms  overrides the configured limit"
   (:require [clojure.string :as str]
@@ -28,8 +34,18 @@
 (defn integer [description minimum maximum]
   {"type" "integer" "description" description "minimum" minimum "maximum" maximum})
 
+(def groups
+  (array-map :files "Files" :commands "Commands" :web "Web" :user "The user" :memory "Memory and history"
+             :skills "Skills" :agents "Subagents" :jobs "Scheduled jobs" :mcp "Connected servers"))
+
 (defn registry [tools]
   (into (sorted-map) (map (juxt :name identity)) tools))
+
+(defn grouped
+  "Pairs of a group title and its tools, in a fixed order."
+  [tools]
+  (let [by-group (group-by :group (vals tools))]
+    (for [[group title] (concat groups [[nil "Other"]]) :let [found (by-group group)] :when found] [title found])))
 
 (defn subject [{:keys [subject]} args]
   (if subject (str (subject args)) (util/to-json args)))

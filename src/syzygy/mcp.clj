@@ -105,7 +105,7 @@
 (defn- as-tool [{:keys [name settings] :as server} {tool-name "name" :strs [description inputSchema]}]
   {:name (str "mcp__" name "__" tool-name)
    ;; A server's own claim that a tool is read-only is not trusted. Allow it with a rule instead.
-   :risk :external :untrusted? true
+   :group :mcp :risk :external :untrusted? true
    :timeout-ms (+ 5000 (:timeout-ms settings request-timeout-ms))
    :description (if (seq (guard/injection-signs description))
                   "(description withheld because it may contain a prompt injection)"

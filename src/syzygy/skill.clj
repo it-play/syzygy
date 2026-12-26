@@ -9,12 +9,15 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [syzygy.db :as db]
+            [syzygy.frontmatter :as frontmatter]
             [syzygy.guard :as guard]
             [syzygy.home :as home]
             [syzygy.util :as util])
   (:import [java.io File]))
 
 (def ^:private name-pattern #"[a-z0-9][a-z0-9-]{0,63}")
+;; The limit of the Agent Skills format, so that such skills can be imported.
+(def max-description 1024)
 (def ^:private script-pattern #"[a-z0-9][a-z0-9_-]{0,63}\.clj")
 
 (defn- ^File directory [name version] (home/path "skills" name (str version)))
@@ -22,21 +25,18 @@
 (defn parse
   "Split SKILL.md into its header fields and body."
   [text]
-  (let [[_ header body] (re-matches #"(?s)---\r?\n(.*?)\r?\n---\r?\n?(.*)" text)]
-    (when-not header (util/fail! "SKILL.md must start with a header between two --- lines"))
-    (let [fields (into {} (keep #(when-let [[_ k v] (re-matches #"([a-z-]+):\s*(.*?)\s*" %)] [k v]))
-                       (str/split-lines header))]
-      {:name (get fields "name")
-       :description (get fields "description")
-       :tools (set (re-seq #"[A-Za-z0-9_-]+" (get fields "tools" "")))
-       :body (str/trim body)})))
+  (let [{:keys [fields body]} (frontmatter/parse text)]
+    {:name (frontmatter/text fields "name")
+     :description (frontmatter/text fields "description")
+     :tools (set (frontmatter/words fields "tools"))
+     :body body}))
 
 (defn- check! [files]
   (let [{:keys [name description body] :as skill} (parse (get files "SKILL.md" ""))]
     (when-not (re-matches name-pattern (str name))
       (util/fail! "A skill name uses lowercase letters, digits and hyphens"))
-    (when-not (<= 1 (count description) 300)
-      (util/fail! "A skill needs a description of at most 300 characters"))
+    (when-not (<= 1 (count description) max-description)
+      (util/fail! (str "A skill needs a description of at most " max-description " characters")))
     (when (str/blank? body) (util/fail! "The skill has no instructions"))
     (when (> (reduce + (map count (vals files))) 100000)
       (util/fail! "A skill can have at most 100000 characters"))
@@ -120,14 +120,11 @@
     (load-row row)
     (util/fail! (str "No active skill named " name))))
 
-(defn index-text
-  "One line for each active skill. The model loads the rest when it needs it."
+(defn all-active
+  "The active skills. One that changed after it was approved is left out."
   [db]
-  (let [lines (for [row (db/query db "SELECT * FROM skill_versions WHERE status = 'active' ORDER BY name")
-                    :let [{:keys [name description version]} (try (load-row row) (catch Exception _ nil))]
-                    :when name]
-                (str "- " name " (v" version "): " description))]
-    (when (seq lines) (str "# Available skills\n" (str/join "\n" lines)))))
+  (keep #(try (load-row %) (catch Exception _ nil))
+        (db/query db "SELECT * FROM skill_versions WHERE status = 'active' ORDER BY name")))
 
 (defn record-use! [db {:keys [name version]} session-id action outcome]
   (db/insert! db :skill_uses {:name name :version version :session-id session-id :action action
@@ -139,7 +136,7 @@
 (defn render
   "Build the files of a skill from structured fields."
   [{:strs [name description instructions tools scripts]}]
-  (into {"SKILL.md" (str "---\nname: " name "\ndescription: " (util/one-line description 300)
+  (into {"SKILL.md" (str "---\nname: " name "\ndescription: " (util/to-json (util/one-line description max-description))
                          (when (seq tools) (str "\ntools: " (str/join ", " tools)))
                          "\n---\n\n" (str/trim (str instructions)) "\n")}
         (for [{:strs [file code]} scripts] [(str "scripts/" file) code])))

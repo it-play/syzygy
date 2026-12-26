@@ -1,22 +1,21 @@
 (ns syzygy.tools
-  "Built-in tools for time, files, commands, memory and earlier conversations."
+  "Built-in tools for time, files and commands."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [syzygy.home :as home]
-            [syzygy.memory :as memory]
             [syzygy.process :as process]
             [syzygy.provider :as provider]
             [syzygy.sandbox :as sandbox]
-            [syzygy.store :as store]
             [syzygy.tool :as tool]
-            [syzygy.util :as util])
+            [syzygy.util :as util]
+            [syzygy.worktree :as worktree])
   (:import [java.io File]
            [java.nio.file Files]
            [java.time ZoneId ZonedDateTime]
            [java.time.format DateTimeFormatter]))
 
 (def ^:private current-time
-  {:name "current_time" :risk :read :parallel? true
+  {:name "current_time" :group :commands :risk :read :parallel? true
    :description "Return the current date and time."
    :schema (tool/object "zone?" (tool/string "IANA time zone such as Asia/Seoul; defaults to the local zone"))
    :run (fn [_ {:strs [zone]}]
@@ -44,19 +43,23 @@
 (def ^:private secret-file
   #"(?i)(^|/)(\.env(\..+)?|\.netrc|\.npmrc|\.pypirc|\.pgpass|id_[a-z0-9]+|.*\.(pem|key|p12|keystore)|credentials(\..+)?)$|/\.(ssh|gnupg|aws|kube)/")
 
-(defn- assess-read [{:keys [session] :as ctx} {:strs [path]}]
+(defn- assess-path [{:keys [session] :as ctx} {:strs [path]} & [also-open]]
   (let [file (resolve-file ctx path)]
     (cond
       (inside? (home/root) file) {:deny "Syzygy's own files are off limits"}
       (and (re-find secret-file (str file)) (not (str/ends-with? (str file) ".example")))
       {:ask "the file may contain secrets"}
-      (not (inside? (io/file (:workspace session)) file)) {:ask "outside the workspace"})))
+      (not-any? #(inside? (io/file %) file) (cons (:workspace session) also-open)) {:ask "outside the workspace"})))
+
+(defn- assess-read [{:keys [db session] :as ctx} args]
+  ;; An agent may look at what its subagents left in their worktrees.
+  (assess-path ctx args (map :path (worktree/of-children db (:id session)))))
 
 (def ^:private steering-file
-  #"(^|/)(\.git/.*|\.syzygy\.md|AGENTS\.md|CLAUDE\.md|\.(zsh|bash)(rc|env|_profile)|\.z?profile|Library/LaunchAgents/.*)$")
+  #"(^|/)(\.git/.*|\.syzygy\.md|AGENTS\.md|CLAUDE\.md|\.(agents|claude|codex)/.*|\.(zsh|bash)(rc|env|_profile)|\.z?profile|Library/LaunchAgents/.*)$")
 
 (defn- assess-write [ctx {:strs [path] :as args}]
-  (or (assess-read ctx args)
+  (or (assess-path ctx args)
       (when (re-find steering-file (str (resolve-file ctx path)))
         {:ask "the file steers later commands or agents"})))
 
@@ -75,7 +78,7 @@
 (def ^:private path-subject #(get % "path" "."))
 
 (def ^:private read-file
-  {:name "read_file" :risk :read :parallel? true :untrusted? true
+  {:name "read_file" :group :files :risk :read :parallel? true :untrusted? true
    :description "Read a text file. Returns numbered lines."
    :schema (tool/object "path" (tool/string "File path")
                         "offset?" (tool/integer "First line, from 1" 1 10000000)
@@ -105,7 +108,7 @@
 (defn- relative [^File base ^File file] (str (.relativize (.toPath base) (.toPath file))))
 
 (def ^:private list-files
-  {:name "list_files" :risk :read :parallel? true :untrusted? true
+  {:name "list_files" :group :files :risk :read :parallel? true :untrusted? true
    :description "List files below a directory. Skips build output and .git."
    :schema (tool/object "path?" (tool/string "Directory; defaults to the workspace")
                         "pattern?" (tool/string "Only paths that match, for example *.clj"))
@@ -122,7 +125,7 @@
                  (when (> (count found) 500) "\n(more than 500 files; narrow the pattern)"))))})
 
 (def ^:private search-files
-  {:name "search_files" :risk :read :parallel? true :untrusted? true
+  {:name "search_files" :group :files :risk :read :parallel? true :untrusted? true
    :description "Search file contents with a regular expression. Returns path:line: text."
    :schema (tool/object "pattern" (tool/string "Java regular expression")
                         "path?" (tool/string "Directory or file; defaults to the workspace")
@@ -150,7 +153,7 @@
                    (when (> (count found) 200) "\n(more than 200 matches; narrow the search)")))))})
 
 (def ^:private write-file
-  {:name "write_file" :risk :write
+  {:name "write_file" :group :files :risk :write
    :description "Create a file or replace its whole content. Use edit_file for a small change."
    :schema (tool/object "path" (tool/string "File path") "content" (tool/string "Complete new content"))
    :subject path-subject :assess assess-write
@@ -161,7 +164,7 @@
             (str "Wrote " (count content) " characters to " file)))})
 
 (def ^:private edit-file
-  {:name "edit_file" :risk :write
+  {:name "edit_file" :group :files :risk :write
    :description "Replace one passage in a text file. old_text must occur exactly once."
    :schema (tool/object "path" (tool/string "File path")
                         "old_text" (tool/string "Text to replace, without line numbers" :minLength 1)
@@ -208,7 +211,7 @@
     "\n(The sandbox may have caused this failure.)"))
 
 (def ^:private shell
-  {:name "shell" :risk :exec :untrusted? true
+  {:name "shell" :group :commands :risk :exec :untrusted? true
    :description "Run a command with /bin/sh in the workspace. Returns the exit code and output. There is no terminal, so commands cannot ask questions."
    :schema (tool/object "command" (tool/string "Shell command" :minLength 1)
                         "timeout_seconds?" (tool/integer "Time limit, 60 by default" 1 1800)
@@ -219,7 +222,8 @@
    :assess (fn [{:keys [config]} {:strs [command outside_sandbox]}]
              (or (some (fn [[why pattern]] (when (re-find pattern command) {:deny (str "the command " why)})) forbidden)
                  (when-let [why (outside-sandbox config outside_sandbox)] {:ask why :always? true})
-                 (when (or (str/includes? command ".syzygy") (str/includes? command (str (home/root))))
+                 ;; The worktrees next to it are ordinary folders.
+                 (when (re-find (re-pattern (str "(?:\\.syzygy|" (java.util.regex.Pattern/quote (str (home/root))) ")(?![\\w-]|\\.md)")) command)
                    {:ask "touches Syzygy's own files"})))
    :run (fn [{:keys [session cancel config]} {:strs [command timeout_seconds outside_sandbox] :or {timeout_seconds 60}}]
           (let [sandboxed? (and (= :on (sandbox/state config)) (not outside_sandbox))
@@ -238,45 +242,4 @@
                  (when-not (str/blank? err) (str "\nstderr:\n" (str/trim-newline err)))
                  (when sandboxed? (sandbox-note config command exit (str out err))))))})
 
-;; Memory and history
-
-(def ^:private memory-save
-  {:name "memory_save" :risk :state
-   :description "Save one fact for later sessions."
-   :schema (tool/object "kind" {"type" "string" "enum" ["preference" "project"]
-                                "description" "preference applies everywhere; project only in this workspace"}
-                        "content" (tool/string "One short statement of fact" :maxLength memory/max-length))
-   :subject #(get % "content")
-   :run (fn [{:keys [db session call-id]} {:strs [kind content]}]
-          (str "Saved as "
-               (memory/save! db {:kind kind :content content :workspace (:workspace session)
-                                 :author "agent" :session-id (:id session)
-                                 :message-id (:message-id (store/tool-call db call-id))})))})
-
-(def ^:private memory-search
-  {:name "memory_search" :risk :read :parallel? true
-   :description "Search saved memories by words. Shows where each one came from."
-   :schema (tool/object "query" (tool/string "Words to look for" :minLength 1))
-   :run (fn [{:keys [db session]} {:strs [query]}]
-          (if-let [found (seq (memory/search db (:workspace session) query 20))]
-            (str/join "\n" (map memory/line found))
-            "No matching memories"))})
-
-(def ^:private memory-forget
-  {:name "memory_forget" :risk :admin
-   :description "Delete a saved memory for good. Use it when the user asks or when a memory is wrong."
-   :schema (tool/object "id" (tool/string "Memory id such as m_1a2b3c"))
-   :subject #(get % "id")
-   :assess (fn [{:keys [db]} {:strs [id]}]
-             (when-let [{:keys [content]} (memory/fetch db id)] {:ask (str "deletes the memory: " content)}))
-   :run (fn [{:keys [db]} {:strs [id]}] (memory/delete! db id) (str "Deleted " id))})
-
-(def ^:private session-search
-  {:name "session_search" :risk :read :parallel? true
-   :description "Search what the user and you said in earlier conversations."
-   :schema (tool/object "query" (tool/string "Words to look for" :minLength 1))
-   :run (fn [{:keys [db session]} {:strs [query]}]
-          (or (seq (memory/search-sessions db {:exclude (:id session)} query)) "No matches"))})
-
-(def all [current-time read-file list-files search-files write-file edit-file shell
-          memory-save memory-search memory-forget session-search])
+(def all [current-time read-file list-files search-files write-file edit-file shell])

@@ -6,7 +6,8 @@
   3. A tool can require approval for a protected target. Only an allow rule with :match lifts it,
      and nothing does for a command that leaves the sandbox.
   4. Approval given earlier for the rest of the session applies.
-  5. Otherwise the mode and the risk of the tool decide."
+  5. A tool can ask to confirm a target that it would otherwise use freely.
+  6. Otherwise the mode and the risk of the tool decide."
   (:require [clojure.string :as str]
             [syzygy.store :as store]
             [syzygy.tool :as tool]
@@ -43,18 +44,24 @@
               :external "uses an outside service"
               "makes a lasting change")])))
 
-(defn grant-subject [{:keys [name risk] :as tool} args]
+(defn usual
+  "What normally happens to a tool of this kind, for lists."
+  [{:keys [mode]} risk]
+  (case (first (default-action mode risk false)) :allow "runs" :ask "needs approval" :deny "is refused"))
+
+(defn grant-subject [{:keys [name risk grant] :as tool} args]
   ;; Approval for the session covers later writes by the same tool, but only this exact command.
-  (if (= risk :write) name (str name " " (tool/subject tool args))))
+  (cond grant (str name " " (grant args)) (= risk :write) name :else (str name " " (tool/subject tool args))))
 
 (defn decide
   "Returns {:action :allow|:ask|:deny, :reason text, :grantable? can be approved for the session}."
   [{:keys [db config session] :as ctx} {:keys [assess risk] :as tool} args]
   (let [subject (tool/subject tool args)
         rules (group-by :action (filter #(rule-matches? % tool subject) (:rules config)))
-        {:keys [deny ask always?]} (when assess (assess ctx args))
+        {:keys [deny ask always? confirm]} (when assess (assess ctx args))
         [action reason] (default-action (:mode config) risk
-                                        (= 1 (:tainted (store/session db (:id session)))))]
+                                        (= 1 (:tainted (store/session db (:id session)))))
+        [action reason] (if (and confirm (= action :allow)) [:ask confirm] [action reason])]
     (cond
       deny {:action :deny :reason deny}
       (= action :deny) {:action :deny :reason reason}

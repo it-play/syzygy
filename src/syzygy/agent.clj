@@ -8,13 +8,15 @@
   ctx holds :db :config :tools :complete :approve :on-event :cancel.
   approve gets {:session :call :tool :reason :grantable?} and returns {:decision D :scope S :reason R}
   where D is :approve, :deny, :stop (deny and end the turn), :defer (decide later) or :unattended
-  (nobody can decide)."
+  (nobody can decide). For a tool with :question? it returns {:decision :answer :answers [...]}
+  instead of :approve or :deny."
   (:require [syzygy.cancel :as cancel]
             [syzygy.compact :as compact]
             [syzygy.memory :as memory]
             [syzygy.model :as model]
             [syzygy.policy :as policy]
             [syzygy.prompt :as prompt]
+            [syzygy.question :as question]
             [syzygy.store :as store]
             [syzygy.tool :as tool]
             [syzygy.util :as util]))
@@ -31,7 +33,7 @@
 (def ^:private unattended-text
   "Not run: it needs approval and nobody is available to give it. Do not reach the same effect another way.")
 
-(defn- settle-denied! [ctx {:keys [id name]} status reason by result]
+(defn- settle! [ctx {:keys [id name]} status reason by result]
   (store/decide-call! (:db ctx) id status {:reason reason :by by :result result})
   (emit! ctx "tool.finished" {:id id :name name :status status :result result}))
 
@@ -48,22 +50,37 @@
                    (emit! ctx "approval.resolved" {:id id :decision "approved"})
                    :approved)
       (:deny :stop) (do (emit! ctx "approval.resolved" {:id id :decision "denied"})
-                        (settle-denied! ctx call "denied" nil "user"
+                        (settle! ctx call "denied" nil "user"
                                         (str denied-text (when why (str " Reason: " why))))
                         (if (= decision :stop) :stop :denied))
       :unattended (do (emit! ctx "approval.resolved" {:id id :decision "denied"})
-                      (settle-denied! ctx call "denied" nil "policy" unattended-text)
+                      (settle! ctx call "denied" nil "policy" unattended-text)
                       :denied)
       :defer :awaiting)))
 
+(defn- answered! [ctx {:keys [id args] :as call} answers by]
+  (emit! ctx "question.answered" {:id id :answers answers :by by})
+  (settle! ctx call "done" nil by (question/result (get args "questions") answers)))
+
+(defn- ask-user! [{:keys [db approve session] :as ctx} tool {:keys [id args status] :as call}]
+  (when-not (= status "awaiting")
+    (store/decide-call! db id "awaiting" {})
+    (emit! ctx "question.asked" {:id id :questions (get args "questions")}))
+  (let [{:keys [decision answers]} (approve {:session session :call call :tool tool})]
+    (case decision
+      :defer :awaiting
+      :stop (do (settle! ctx call "denied" nil "user" "The user did not answer and stopped the turn.") :stop)
+      :answer (do (answered! ctx call answers "user") :answered)
+      (do (settle! ctx call "done" nil "policy" question/nobody) :answered))))
+
 (defn- decide!
-  "Settle one call. Returns :approved, :denied, :awaiting or :stop."
+  "Settle one call. Returns :approved, :denied, :answered, :awaiting or :stop."
   [{:keys [db tools session] :as ctx} {:keys [id name args status] :as call}]
   (let [tool (get tools name)
         problem (tool/problem tools call)]
     (cond
       (= status "approved") :approved
-      problem (do (settle-denied! ctx call "error" nil "schema" problem) :denied)
+      problem (do (settle! ctx call "error" nil "schema" problem) :denied)
       :else
       (let [{:keys [action reason grantable?]}
             ;; A target that cannot be checked is not used.
@@ -71,12 +88,14 @@
                  (catch Exception e {:action :invalid :reason (or (ex-message e) (str e))}))]
         (store/decide-call! db id status {:risk (:risk tool)})
         (case action
-          :invalid (do (settle-denied! ctx call "error" nil "policy" reason) :denied)
-          :allow (do (store/decide-call! db id "approved" {:by "policy"}) :approved)
-          :deny (do (settle-denied! ctx call "denied" reason "policy"
+          :invalid (do (settle! ctx call "error" nil "policy" reason) :denied)
+          :allow (if (:question? tool)
+                   (ask-user! ctx tool call)
+                   (do (store/decide-call! db id "approved" {:by "policy"}) :approved))
+          :deny (do (settle! ctx call "denied" reason "policy"
                                     (str "Refused by policy: " reason ". Do not reach the same effect another way."))
                     :denied)
-          :ask (ask! ctx tool call reason grantable?))))))
+          :ask (if (:question? tool) (ask-user! ctx tool call) (ask! ctx tool call reason grantable?)))))))
 
 (defn- invoke
   "Run a tool with a time limit. A tool that changes things and does not finish has an unknown outcome."
@@ -185,11 +204,12 @@
   [{:keys [db config complete tools session cancel turn-id] :as ctx}]
   (loop [notice nil, attempts 0]
     (let [current (store/session db (:id session))
+          model (or (:model current) (get-in config [:providers (:provider current) :model]))
           blocks (prompt/blocks db current (store/messages db (:id session))
                                 (store/calls-by-message db (:id session)))
           {:keys [add flush]} (delta-sink ctx)
           reply (complete {:provider (:provider current)
-                           :model (get-in config [:providers (:provider current) :model])
+                           :model model
                            :system (:prompt current)
                            :blocks (cond-> blocks notice (conj (prompt/notice current notice)))
                            :on-delta add :cancel cancel
@@ -224,6 +244,14 @@
   "Milliseconds on a clock that stands still while the computer sleeps."
   []
   (quot (System/nanoTime) 1000000))
+
+(defn- request-calls!
+  "Record what the assistant says together with the calls it makes."
+  [{:keys [db session turn-id] :as ctx} text calls]
+  (let [added (store/add-reply! db (:id session) turn-id text calls)]
+    (emit! ctx "assistant.message" {:text text})
+    (doseq [{:keys [id name args]} added] (emit! ctx "tool.requested" {:id id :name name :args args}))
+    added))
 
 (defn- drive! [{:keys [db config session turn-id cancel] :as ctx}]
   (let [{:keys [max-steps turn-timeout-ms]} (:limits config)
@@ -260,14 +288,10 @@
                 :final (do (store/add-reply! db (:id session) turn-id text [])
                            (emit! ctx "assistant.message" {:text text})
                            (finish! ctx "done" :text text))
-                :tool-calls (let [added (store/add-reply! db (:id session) turn-id text calls)]
-                              (emit! ctx "assistant.message" {:text text})
-                              (doseq [{:keys [id name args] :as call} added]
-                                (emit! ctx "tool.requested" {:id id :name name :args args})
-                                (when (repeated? db turn-id call)
-                                  (settle-denied! ctx call "error" nil "policy"
-                                                  "This exact call already ran three times with the same result. Change the approach.")))
-                              (recur (inc steps)))
+                :tool-calls (do (doseq [call (request-calls! ctx text calls) :when (repeated? db turn-id call)]
+                                  (settle! ctx call "error" nil "policy"
+                                           "This exact call already ran three times with the same result. Change the approach."))
+                                (recur (inc steps)))
                 :error (if (= error :cancelled)
                          (finish! ctx "cancelled")
                          (finish! ctx "error" :error-type error :error message))))))))))
@@ -297,17 +321,20 @@
       (finally (stop-watching) (cancel/release! token)))))
 
 (defn run-turn!
-  "Send a user message and work until the turn ends or waits for approval."
-  [{:keys [db] :as ctx} session-id content]
+  "Send a user message and work until the turn ends or waits for the user. The options come from
+  syzygy.invoke: :meta is stored with the message, and :calls run before the model is asked."
+  [{:keys [db] :as ctx} session-id content & [{:keys [meta calls taint?]}]]
   (store/recover! db)
   (let [{:keys [workspace prompt-meta]} (store/session db session-id)
         known (get (util/from-json prompt-meta) "memories")
-        known (or known (into {} (map (juxt :id :updated-at)) (memory/snapshot db workspace)))
+        known (or known (into {} (map (juxt :id :updated-at)) (memory/snapshot db (:config ctx) workspace)))
         recalled (memory/recall db workspace content known)
-        turn-id (store/start-turn! db session-id content (when (seq recalled) {:recalled recalled}))]
+        turn-id (store/start-turn! db session-id content (not-empty (cond-> (or meta {}) (seq recalled) (assoc :recalled recalled))))]
+    (when taint? (store/taint! db session-id))
     (with-turn ctx session-id turn-id
       (fn [ctx]
         (emit! ctx "turn.started" {:text content})
+        (when (seq calls) (request-calls! ctx "" calls))
         (refresh-prompt! ctx)
         (drive! ctx)))))
 
@@ -326,17 +353,27 @@
 
 (defn resolve-approval!
   "Record the user's answer to a call that waits for approval. The turn continues when resumed."
-  [{:keys [db on-event]} call-id {:keys [decision scope reason by]}]
+  [{:keys [db on-event tools]} call-id {:keys [decision scope reason by]}]
   (let [{:keys [session-id turn-id name args status] :as call} (store/tool-call db call-id)
         ctx {:db db :on-event on-event :session {:id session-id} :turn-id turn-id}]
     (when-not (= status "awaiting") (util/fail! (str "No approval is pending for " call-id)))
+    (when (= name (:name question/tool)) (util/fail! (str call-id " is a question. Answer it with: syzygy answer " call-id)))
     (if (= decision :approve)
       (when (store/decide-call! db call-id "approved" {:by by})
         (when (= scope :session)
-          (store/grant! db session-id (policy/grant-subject {:name name :risk (keyword (:risk call))} args)))
+          (store/grant! db session-id (policy/grant-subject (get tools name {:name name :risk (keyword (:risk call))}) args)))
         (emit! ctx "approval.resolved" {:id call-id :decision "approved" :by by}))
       (do (emit! ctx "approval.resolved" {:id call-id :decision "denied" :by by})
-          (settle-denied! ctx call "denied" nil by (str denied-text (when reason (str " Reason: " reason))))))
+          (settle! ctx call "denied" nil by (str denied-text (when reason (str " Reason: " reason))))))
+    nil))
+
+(defn answer-question!
+  "Record the user's answers to questions that wait. The turn continues when resumed."
+  [{:keys [db on-event]} call-id answers by]
+  (let [{:keys [session-id turn-id name args status] :as call} (store/tool-call db call-id)]
+    (when-not (and (= status "awaiting") (= name (:name question/tool))) (util/fail! (str "No question is waiting for " call-id)))
+    (answered! {:db db :on-event on-event :session {:id session-id} :turn-id turn-id} call
+               (question/check-answers! (get args "questions") answers) by)
     nil))
 
 (defn cancel-turn!

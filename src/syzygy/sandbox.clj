@@ -65,6 +65,7 @@
   (map any-case
        ["/\\.git(/(modules/.+/|worktrees/.+/)?(config|config\\.worktree|commondir|hooks)(/.*)?)?$"
         "/(\\.syzygy|AGENTS|CLAUDE)\\.md$"
+        "/\\.(agents|claude|codex)(/.*)?$"
         "/\\.((zsh|bash)(rc|env|_profile|_login)|z?profile|zlogin|gitconfig)$"
         "/Library/LaunchAgents(/.*)?$"]))
 
@@ -81,14 +82,15 @@
 
 (defn- profile [{:keys [write] network-access :network} workspace]
   (let [workspace (expand (str workspace))
-        ;; Commits from a subdirectory of the repository write to its .git directory.
-        git (io/file (home/project-root workspace) ".git")
+        ;; Commits from a subdirectory or a worktree write to the .git directory of the repository.
+        roots (distinct [workspace (home/project-root workspace) (home/repository workspace)])
+        git (io/file (last roots) ".git")
         writable (concat [workspace] (when (.isDirectory git) [git]) (temp-dirs) (map expand write))
         user-home (System/getProperty "user.home")]
     ;; The last matching rule wins.
     (str base (network network-access)
          (clause "allow file-write*" (subpaths writable))
-         (clause "deny file-write*" (for [dir [workspace (home/project-root workspace)], pattern read-only-names]
+         (clause "deny file-write*" (for [dir roots, pattern read-only-names]
                                       (str "(require-all (subpath " (quoted dir) ") (regex #\"" pattern "\"))")))
          (clause "deny file-read* file-write*" (subpaths (cons (home/root) (map #(expand (str user-home "/" %)) credentials)))))))
 
