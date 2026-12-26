@@ -4,7 +4,9 @@
         com.github.seancorfield/next.jdbc   {:mvn/version "1.4.72"}
         org.xerial/sqlite-jdbc              {:mvn/version "3.55.0.0"}
         org.slf4j/slf4j-nop                 {:mvn/version "2.0.17"}
-        org.babashka/sci                    {:mvn/version "0.15.60"}}
+        org.babashka/sci                    {:mvn/version "0.15.60"}
+        org.jsoup/jsoup                     {:mvn/version "1.24.1"}
+        org.snakeyaml/snakeyaml-engine      {:mvn/version "3.2"}}
  :aliases
  {:run   {:main-opts ["-m" "syzygy.cli"]
           :jvm-opts ["--enable-native-access=ALL-UNNAMED"]}

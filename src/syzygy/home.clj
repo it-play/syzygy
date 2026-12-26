@@ -2,6 +2,7 @@
   "Files under the Syzygy home directory. Everything here is readable only by its owner."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
+            [clojure.string :as str]
             [syzygy.util :as util])
   (:import [java.io File]
            [java.nio.file CopyOption Files LinkOption StandardCopyOption]
@@ -29,6 +30,11 @@
     (restrict! (root) "rwx------")
     file))
 
+(defn ^File worktrees
+  "Next to the home directory, whose content tools may not touch."
+  []
+  (io/file (str (root) "-worktrees")))
+
 (defn ^File path [& parts] (apply io/file (root) parts))
 
 (defn write-private!
@@ -41,8 +47,11 @@
                 (into-array CopyOption [StandardCopyOption/REPLACE_EXISTING
                                         StandardCopyOption/ATOMIC_MOVE]))))
 
-(defn- delete-tree! [file]
-  (run! #(io/delete-file % true) (reverse (file-seq file))))
+(defn delete-tree!
+  "Delete a file or directory. Links are deleted, not followed."
+  [^File file]
+  (when-not (Files/isSymbolicLink (.toPath file)) (run! delete-tree! (.listFiles file)))
+  (io/delete-file file true))
 
 (defn sweep-temp!
   "Delete temporary files that a killed process left behind."
@@ -69,6 +78,12 @@
    :mcp {}
    ;; :network is :none, :local or :all. :write adds directories. See syzygy.sandbox.
    :sandbox {:enabled true :network :none :write []}
+   ;; Folders that hold skills and agents, in the project and in the user's home. See syzygy.discover.
+   :discover [".agents"]
+   ;; Sizes are limits in characters. :tidy lets a model merge memories every :tidy-days.
+   :memory {:preference-chars 2000 :project-chars 3000 :tidy true :tidy-days 7}
+   ;; Deletes what has not been used for :days. See syzygy.cleanup.
+   :cleanup {:enabled true :days 30}
    :limits {:max-steps 30
             :turn-timeout-ms (* 30 60 1000)
             :model-timeout-ms (* 5 60 1000)
@@ -79,6 +94,11 @@
             :max-children 3}
    :daemon {:autostart false :port 0 :workers 4 :catch-up-ms (* 24 60 60 1000)}
    :event-retention-days 30})
+
+(defn- settings
+  "A check for a map that has only these keys."
+  [checks]
+  (fn [value] (and (map? value) (every? (fn [[k v]] (some-> (checks k) (as-> check (check v)))) value))))
 
 (def ^:private config-checks
   {:provider #(or (nil? %) (string? %))
@@ -92,23 +112,13 @@
    :providers map?
    :mcp #(and (map? %) (every? (fn [[k v]] (and (string? k) (seq (:command v)))) %))
    :limits #(and (map? %) (every? nat-int? (vals %)))
-   :sandbox (fn [sandbox]
-              (and (map? sandbox)
-                   (every? (fn [[k v]]
-                             (case k
-                               :enabled (boolean? v)
-                               :network (contains? #{:none :local :all} v)
-                               :write (and (sequential? v) (every? string? v))
-                               false))
-                           sandbox)))
-   :daemon (fn [daemon]
-             (and (map? daemon)
-                  (every? (fn [[k v]]
-                            (case k
-                              :autostart (boolean? v)
-                              (:port :workers :catch-up-ms) (nat-int? v)
-                              false))
-                          daemon)))
+   :sandbox (settings {:enabled boolean?
+                       :network #(contains? #{:none :local :all} %)
+                       :write #(and (sequential? %) (every? string? %))})
+   :discover #(and (sequential? %) (every? (fn [folder] (and (string? folder) (re-matches #"\.[a-z][a-z-]*" folder))) %))
+   :memory (settings {:preference-chars pos-int? :project-chars pos-int? :tidy boolean? :tidy-days pos-int?})
+   :cleanup (settings {:enabled boolean? :days pos-int?})
+   :daemon (settings {:autostart boolean? :port nat-int? :workers nat-int? :catch-up-ms nat-int?})
    :event-retention-days pos-int?})
 
 (defn config
@@ -127,6 +137,39 @@
         (util/fail! (str "Invalid setting " k " in " file))))
     (merge-with #(if (and (map? %1) (map? %2)) (merge %1 %2) %2) default-config user)))
 
+(defn- with-setting
+  "Every way to put a setting into the text of config.edn. A place inside a comment is one of them."
+  [text section k value]
+  (let [entry (str k " " (pr-str value))
+        places (fn [pattern] (let [m (re-matcher pattern text)] (loop [found []] (if (.find m) (recur (conj found (.end m))) found))))]
+    (concat
+     (for [start (places (re-pattern (str section "\\s*\\{")))
+           :let [end (or (str/index-of text "}" start) (count text))
+                 inside (subs text start end)
+                 existing (re-pattern (str k "\\s+[^\\s,}]+"))]]
+       (str (subs text 0 start)
+            (cond (re-find existing inside) (str/replace-first inside existing (str/re-quote-replacement entry))
+                  (str/blank? inside) entry
+                  :else (str entry " " inside))
+            (subs text end)))
+     (for [start (places #"\{") :let [others (subs text start)]]
+       (str (subs text 0 start) section " {" entry "}" (when-not (re-find #"^\s*\}" others) "\n ") others)))))
+
+(defn set-setting!
+  "Change one setting in config.edn. The rest of the file, comments included, stays as it is."
+  [section k value]
+  (config)
+  (let [file (.getCanonicalFile (path "config.edn"))
+        text (if (.isFile file) (slurp file) "")
+        text (if (str/blank? text) "{}\n" text)
+        wanted (assoc-in (or (edn/read-string text) {}) [section k] value)
+        changed (first (filter #(= wanted (try (edn/read-string %) (catch Exception _ nil))) (with-setting text section k value)))]
+    (when-not changed
+      (util/fail! (str "Could not edit " file ". Set " section " {" k " " (pr-str value) "} there yourself.")))
+    (dir)
+    (write-private! file changed)
+    (config)))
+
 (defn ^File workspace
   "The directory the user started from. bin/syzygy changes directory, so it passes the original."
   []
@@ -141,3 +184,19 @@
              (filter #(Files/exists (.toPath (io/file % ".git")) (make-array LinkOption 0)))
              first)
         start)))
+
+(defn ^File repository
+  "The project root, or for a linked worktree the root of the repository it belongs to."
+  [directory]
+  (let [root (project-root directory), link (io/file root ".git")]
+    (or (when (and (.isFile link) (< (.length link) 5000))
+          (when-let [[_ target] (re-matches #"(?s)gitdir:\s*(.+?)\s*" (slurp link))]
+            (let [target (io/file target)
+                  admin (.getCanonicalFile (if (.isAbsolute target) target (io/file root (str target))))
+                  git (some-> (.getParentFile admin) .getParentFile)
+                  back (io/file admin "gitdir")]
+              ;; Both sides have to agree. Otherwise a downloaded folder could claim any repository.
+              (when (and git (= "worktrees" (.getName (.getParentFile admin))) (= ".git" (.getName git)) (.isFile back)
+                         (= (.getCanonicalFile link) (.getCanonicalFile (io/file (str/trim (slurp back))))))
+                (.getParentFile git)))))
+        root)))

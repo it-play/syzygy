@@ -3,8 +3,7 @@
   config.edn; the launchd file only follows it. The file is written when the setting is switched and
   whenever the daemon starts. If the setting was turned off by hand, the daemon that starts at the
   next login removes the file and exits."
-  (:require [clojure.edn :as edn]
-            [clojure.java.io :as io]
+  (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [syzygy.home :as home]
             [syzygy.util :as util])
@@ -56,25 +55,6 @@
           (.mkdirs (.getParentFile file))
           (home/write-private! file text))))))
 
-(defn- with-setting [text on?]
-  (let [setting (str ":autostart " on?)]
-    (cond
-      (str/blank? text) (str "{:daemon {" setting "}}\n")
-      (re-find #":autostart\s+(?:true|false)" text) (str/replace-first text #":autostart\s+(?:true|false)" setting)
-      (re-find #":daemon\s*\{" text) (str/replace-first text #":daemon\s*\{" (str ":daemon {" setting " "))
-      :else (str/replace-first text #"\{" (str "{:daemon {" setting "}\n ")))))
-
-(defn set!
-  "Switch the setting in config.edn. The rest of the file, comments included, stays as it is."
-  [on?]
+(defn set! [on?]
   (when (and on? (not (supported?))) (util/fail! "Starting at login is only supported on macOS"))
-  (home/config)
-  (let [file (.getCanonicalFile (home/path "config.edn"))
-        text (if (.isFile file) (slurp file) "")
-        changed (with-setting text on?)
-        wanted (assoc-in (or (edn/read-string (if (str/blank? text) "{}" text)) {}) [:daemon :autostart] on?)]
-    (when-not (= wanted (try (edn/read-string changed) (catch Exception _ nil)))
-      (util/fail! (str "Could not edit " file ". Set :daemon {:autostart " on? "} there yourself, then restart the daemon.")))
-    (home/dir)
-    (home/write-private! file changed)
-    (home/config)))
+  (home/set-setting! :daemon :autostart on?))

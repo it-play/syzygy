@@ -20,9 +20,10 @@
 
 (deftest switching-the-setting-keeps-the-rest-of-the-file
   (doseq [[before after] [[nil "{:daemon {:autostart true}}\n"]
-                          ["{}" "{:daemon {:autostart true}\n }"]
+                          ["{}" "{:daemon {:autostart true}}"]
                           ["{:mode :auto ; mine\n}" "{:daemon {:autostart true}\n :mode :auto ; mine\n}"]
                           ["{:daemon {:workers 2}}" "{:daemon {:autostart true :workers 2}}"]
+                          ["; :autostart false\n{:mode :ask}" "; :autostart false\n{:daemon {:autostart true}\n :mode :ask}"]
                           ["{:daemon {:autostart false}} ; x" "{:daemon {:autostart true}} ; x"]]]
     (if before (spit (config-file) before) (io/delete-file (config-file) true))
     (autostart/set! true)
@@ -30,7 +31,7 @@
     (autostart/set! false)
     (is (false? (get-in (home/config) [:daemon :autostart]))))
   (testing "a file it cannot edit safely is left alone"
-    (let [text "; use :autostart true or false\n{:mode :ask}"]
+    (let [text "{:daemon #_{} {:workers 1}}"]
       (spit (config-file) text)
       (is (thrown-with-msg? Exception #"Could not edit" (autostart/set! true)))
       (is (= text (slurp (config-file)))))))
