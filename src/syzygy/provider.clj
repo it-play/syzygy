@@ -2,8 +2,11 @@
   (:require [clojure.data.json :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [syzygy.home :as home]
             [syzygy.process :as process])
-  (:import [java.io IOException]))
+  (:import [java.io File IOException]
+           [java.nio.file Files]
+           [java.nio.file.attribute FileAttribute]))
 
 (defn- claude-account? [{:keys [out]}]
   (try
@@ -54,6 +57,18 @@
   [env]
   (into {} (remove (fn [[k _]] (re-matches override-key k))) env))
 
+(defn private-home
+  "Copilot always records its conversations. A temporary home makes them disappear with it. The link
+  keeps a login that is stored there in plain text; otherwise it is in the system keychain."
+  [id ^File temp]
+  (when (= id "copilot")
+    (let [dir (io/file temp "copilot")
+          config (io/file (or (System/getenv "COPILOT_HOME") (io/file (System/getProperty "user.home") ".copilot")) "config.json")]
+      (.mkdirs dir)
+      (when (.isFile config)
+        (Files/createSymbolicLink (.toPath (io/file dir "config.json")) (.toPath config) (make-array FileAttribute 0)))
+      {"COPILOT_HOME" (str dir)})))
+
 (defn command [id args]
   (when-not (contains? providers id)
     (throw (IllegalArgumentException. "Unknown provider")))
@@ -95,5 +110,5 @@
   (let [{:keys [state message]} (inspect id)]
     (if (= :error state)
       {:exit 1 :err message}
-      (process/capture! (command id (:ask (providers id)))
-                        (provider-env (System/getenv)) prompt 300))))
+      (let [run (fn [env] (process/capture! (command id (:ask (providers id))) (merge (provider-env (System/getenv)) env) prompt 300))]
+        (if (= id "copilot") (home/with-temp-dir #(run (private-home id %))) (run nil))))))

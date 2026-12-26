@@ -91,11 +91,11 @@
 
 (defn capture!
   "Run an argv vector directly. Drain both pipes while the child consumes stdin."
-  [argv env input timeout-seconds]
+  [argv env input timeout-seconds & [options]]
   (let [{:keys [status exit out err input-error]}
-        (run! argv {:env env :input input :timeout-ms (* 1000 timeout-seconds)})]
+        (run! argv (merge options {:env env :input input :timeout-ms (* 1000 timeout-seconds)}))]
     (cond
-      (= :timeout status) {:exit 124 :out "" :err "Provider command timed out."}
+      (= :timeout status) {:exit 124 :out "" :err "The command timed out."}
       ;; A failed CLI may close stdin before reading any of the prompt.
       (and (zero? exit) input-error) (throw input-error)
       :else {:exit exit :out out :err err})))

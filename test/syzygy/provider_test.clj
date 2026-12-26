@@ -1,8 +1,14 @@
 (ns syzygy.provider-test
-  (:require [clojure.string :as str]
-            [clojure.test :refer [deftest is]]
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is use-fixtures]]
+            [syzygy.home :as home]
             [syzygy.process :as process]
-            [syzygy.provider :as provider]))
+            [syzygy.provider :as provider]
+            [syzygy.support :as s])
+  (:import [java.nio.file Files]))
+
+(use-fixtures :each s/temp-home)
 
 (defn- fake-probe [[_ & args] _env _input _timeout]
   (case (vec args)
@@ -51,6 +57,23 @@
                                       (fake-probe argv env input timeout)))]
       (doseq [id (keys provider/providers)]
         (is (= "response" (:out (provider/ask! id prompt))))))))
+
+(deftest copilot-records-its-conversation-in-a-folder-that-disappears
+  (let [login (io/file s/*root* "user" ".copilot" "config.json"), used (atom nil)]
+    (io/make-parents login)
+    (spit login "{}")
+    (with-redefs [process/capture! (fn [argv env input timeout]
+                                    (if-not input
+                                      (fake-probe argv env input timeout)
+                                      (let [dir (get env "COPILOT_HOME")]
+                                        (reset! used dir)
+                                        (is (Files/isSymbolicLink (.toPath (io/file dir "config.json"))))
+                                        (spit (io/file dir "session.db") input)
+                                        {:exit 0 :out "ok"})))]
+      (provider/ask! "copilot" "비밀")
+      (is (not (.exists (io/file @used))))
+      (is (= "{}" (slurp login)) "the login itself stays")
+      (is (empty? (.list (home/path "tmp")))))))
 
 (deftest login-delegates-to-official-clis
   (with-redefs [process/interactive! (fn [argv _] (vec (rest argv)))]

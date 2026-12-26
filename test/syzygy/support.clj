@@ -17,14 +17,18 @@
   "Fixture: give each test its own home directory and workspace."
   [f]
   (let [root (.getCanonicalFile (.toFile (Files/createTempDirectory "syzygy-test" (make-array FileAttribute 0))))
-        previous (System/getProperty "syzygy.home")]
+        previous (System/getProperty "syzygy.home")
+        user (System/getProperty "user.home")]
     (System/setProperty "syzygy.home" (str (io/file root "home")))
+    ;; The skills of whoever runs the tests must not matter.
+    (System/setProperty "user.home" (str (io/file root "user")))
     (.mkdirs (io/file root "work"))
     (try
       (binding [*root* root] (f))
       (finally
+        (System/setProperty "user.home" user)
         (if previous (System/setProperty "syzygy.home" previous) (System/clearProperty "syzygy.home"))
-        (run! #(io/delete-file % true) (reverse (file-seq root)))))))
+        (home/delete-tree! root)))))
 
 (defn workspace [] (io/file *root* "work"))
 
@@ -44,7 +48,7 @@
               :else reply)))))
 
 (defn ctx [& {:as overrides}]
-  (merge {:db (db/open!) :config home/default-config :cancel (cancel/token)
+  (merge {:db (db/open!) :config home/default-config :cancel (cancel/token) :background (atom [])
           :tools (tool/registry runtime/built-in-tools)
           :approve (fn [_] {:decision :approve})
           :complete (fn [_] (final "ok"))}
