@@ -9,7 +9,8 @@
 
 (def usage
   (str "Syzygy | local agent harness\n\n"
-       "  syzygy [provider]               Open a conversation (--resume ID continues one)\n"
+       "  syzygy [provider]               Open a conversation (--resume ID continues one,\n"
+       "                                  --plain works without the full interface)\n"
        "  syzygy connect [provider]       Set up a provider: its official CLI, login and default\n"
        "  syzygy doctor [provider]        Check installation and login\n"
        "  syzygy login <provider>         Sign in using the official CLI\n"
@@ -31,11 +32,6 @@
        "  syzygy attach <session>         Follow a session through the daemon\n"
        "  syzygy version                  Show the installed version\n\n"
        "Providers: " (str/join ", " (keys provider/providers))))
-
-(defn version
-  "Written into the JAR by build.clj."
-  []
-  (if-let [file (io/resource "syzygy/version.txt")] (str/trim (slurp file)) "development"))
 
 (defn- error! [code message]
   (binding [*out* *err*] (println message))
@@ -65,7 +61,7 @@
     "daemon" "client" "attach" "verify" "worktree" "cleanup" "tools" "answer"})
 
 (defn- opens-chat? [cmd]
-  (or (and (nil? cmd) (util/terminal?)) (contains? provider/providers cmd) (contains? #{"--resume" "--worktree"} cmd)))
+  (or (and (nil? cmd) (util/terminal?)) (contains? provider/providers cmd) (contains? #{"--resume" "--worktree" "--plain"} cmd)))
 
 (defn run [[cmd id & args :as all]]
   (cond
@@ -77,7 +73,7 @@
     (contains? agent-commands cmd)
     ((requiring-resolve 'syzygy.commands/run-command) cmd (if id (cons id args) args))
 
-    (and (contains? #{"version" "--version"} cmd) (nil? id)) (do (println (version)) 0)
+    (and (contains? #{"version" "--version"} cmd) (nil? id)) (do (println (util/version)) 0)
 
     (and (= cmd "connect") (empty? args) (or (nil? id) (contains? provider/providers id)))
     ((requiring-resolve 'syzygy.connect/connect!) id)

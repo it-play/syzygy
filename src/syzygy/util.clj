@@ -1,5 +1,6 @@
 (ns syzygy.util
   (:require [clojure.data.json :as json]
+            [clojure.java.io :as io]
             [clojure.string :as str])
   (:import [java.security MessageDigest SecureRandom]
            [java.util HexFormat]))
@@ -58,3 +59,14 @@
   (boolean (when-let [console (System/console)]
              ;; Since Java 22 a console exists even without a terminal.
              (try (.isTerminal console) (catch IllegalArgumentException _ true)))))
+
+(defn tilde
+  "A path as people write it."
+  [path]
+  (let [home (System/getProperty "user.home"), path (str path)]
+    (if (or (= path home) (str/starts-with? path (str home "/"))) (str "~" (subs path (count home))) path)))
+
+(defn version
+  "Written into the JAR by build.clj."
+  []
+  (if-let [file (io/resource "syzygy/version.txt")] (str/trim (slurp file)) "development"))

@@ -23,6 +23,7 @@
             [syzygy.skill :as skill]
             [syzygy.store :as store]
             [syzygy.tool :as tool]
+            [syzygy.tui :as tui]
             [syzygy.util :as util]
             [syzygy.verify :as verify]
             [syzygy.worktree :as worktree]))
@@ -69,14 +70,16 @@
   (if (contains? provider/providers (first args)) [(first args) (rest args)] [nil args]))
 
 (defn- chat [args]
-  (let [[{:keys [resume worktree]} [provider & extra]] (parse-options args #{:worktree} #{:resume})]
-    (when (or extra (and resume worktree)) (usage! "[provider] [--worktree | --resume ID]"))
-    ;; The first start leads through the setup and straight on to the conversation.
-    (when (and (util/terminal?) (not (or provider resume (:provider (home/config))))) (connect/setup! nil))
-    (with-runtime {:approve (chat/approver)}
-      (fn [ctx]
-        (chat/run! ctx {:provider (when-not (and resume (not provider)) (runtime/choose-provider (:config ctx) provider))
-                        :workspace (home/workspace) :session-id resume :worktree worktree})))))
+  (let [[{:keys [resume worktree plain]} [provider & extra]] (parse-options args #{:worktree :plain} #{:resume})]
+    (when (or extra (and resume worktree)) (usage! "[provider] [--worktree | --resume ID] [--plain]"))
+    ((if plain #(% chat/plain) tui/run)
+     (fn [ui]
+       ;; The first start leads through the setup and straight on to the conversation.
+       (when (and (util/terminal?) (not (or provider resume (:provider (home/config))))) (connect/setup! nil ui))
+       (with-runtime {:approve (:approve ui)}
+         (fn [ctx]
+           (chat/run! ctx {:provider (when-not (and resume (not provider)) (runtime/choose-provider (:config ctx) provider))
+                           :workspace (home/workspace) :session-id resume :worktree worktree :ui ui})))))))
 
 (defn- run [args]
   (let [[{:keys [session worktree]} args] (parse-options args #{:worktree} #{:session})

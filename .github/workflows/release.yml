@@ -50,6 +50,7 @@ jobs:
           sh ../install.sh
           env -u JAVA_HOME PATH="$RUNNER_TEMP/bin:/usr/bin:/bin" syzygy version
           env -u JAVA_HOME PATH="$RUNNER_TEMP/bin:/usr/bin:/bin" syzygy tools
+          env -u JAVA_HOME PATH="$RUNNER_TEMP/bin:/usr/bin:/bin" python3 ../test/terminal_check.py "$RUNNER_TEMP/bin/syzygy"
           sh ../install.sh --uninstall
           test ! -e "$RUNNER_TEMP/share" && test ! -e "$RUNNER_TEMP/bin/syzygy"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

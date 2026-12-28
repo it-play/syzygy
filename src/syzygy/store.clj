@@ -185,6 +185,12 @@
        (db/query db "SELECT * FROM messages WHERE session_id = ? AND active = 1
                      ORDER BY role <> 'summary', id" session-id)))
 
+(defn recent-inputs
+  "What the user wrote in conversations lately, the latest last."
+  [db limit]
+  (reverse (map :content (db/query db "SELECT m.content FROM messages m JOIN sessions s ON s.id = m.session_id
+                                       WHERE m.role = 'user' AND s.kind = 'chat' ORDER BY m.id DESC LIMIT ?" limit))))
+
 (defn- parse-call [call] (some-> call (update :args util/from-json)))
 
 (defn tool-call [db id]

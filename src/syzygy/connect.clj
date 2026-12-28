@@ -19,7 +19,17 @@
 
 (defn- ask [question] (print question) (flush) (some-> (read-line) str/trim))
 
-(defn- yes? [question] (contains? #{"y" "yes"} (some-> (ask (str question " [y/N] ")) str/lower-case)))
+(def plain
+  "How to ask on a simple terminal. syzygy.tui has its own versions."
+  {:yes? (fn [question] (contains? #{"y" "yes"} (some-> (ask (str question " [y/N] ")) str/lower-case)))
+   ;; Returns the index of the chosen option or nil.
+   :choose (fn [title options]
+             (say title)
+             (doseq [[n {:keys [label description]}] (map-indexed vector options)] (say (format "  %d) %-15s  %s" (inc n) label (or description ""))))
+             (let [n (some-> (ask "Number: ") parse-long)] (when (and n (<= 1 n (count options))) (dec n))))
+   :waiting (fn [_ f] (f))
+   ;; Lets another program use the terminal.
+   :hand-over (fn [f] (f))})
 
 (defn- install! [id]
   (let [{:keys [url shell]} (installers id), env (provider/provider-env (System/getenv))]
@@ -32,15 +42,15 @@
          (when-not (zero? (run "curl" "--proto" "=https" "-fsSL" "-o" script url)) (util/fail! (str "Could not download " url)))
          (when-not (zero? (run shell script)) (util/fail! "The installer reported a problem")))))))
 
-(defn- ensure-installed [id {:keys [problem version] :as status}]
+(defn- ensure-installed [ui id {:keys [problem version] :as status}]
   (let [{:keys [name]} (provider/providers id), {:keys [url shell]} (installers id)]
     (cond
       (not (contains? #{:missing :outdated} problem)) status
 
       (do (say name (if version (str " " version " is too old.") " is not installed.")
                "\nIts official installer puts it into ~/.local/bin: curl -fsSL " url " | " shell)
-          (yes? "Run this installer now?"))
-      (do (install! id)
+          ((:yes? ui) "Run this installer now?"))
+      (do ((:hand-over ui) #(install! id))
           (let [{:keys [problem] :as status} (provider/inspect id)]
             (case problem
               :missing (util/fail! (str name " is installed, but " id " was not found on the PATH or in ~/.local/bin"))
@@ -49,39 +59,38 @@
 
       :else (util/fail! (str "Nothing was installed. Install " name " in any way you like, then run: syzygy connect " id)))))
 
-(defn- ensure-login [id {:keys [state problem] :as status}]
+(defn- ensure-login [ui id {:keys [state problem] :as status}]
   (let [{:keys [name account]} (provider/providers id)
-        login #(do (when-not (zero? (provider/login! id)) (util/fail! "The login was not completed")) (provider/inspect id))]
+        login #(do (when-not (zero? ((:hand-over ui) (fn [] (provider/login! id)))) (util/fail! "The login was not completed")) (provider/inspect id))]
     (cond (= :login problem) (do (say name " opens its own login. Use your " account " account.") (login))
           ;; Copilot cannot tell whether it is signed in.
-          (and (= :unchecked state) (yes? (str "Sign in to " name " now? Not needed if you already use it here."))) (login)
+          (and (= :unchecked state) ((:yes? ui) (str "Sign in to " name " now? Not needed if you already use it here."))) (login)
           :else status)))
 
-(defn- make-default! [id]
+(defn- make-default! [ui id]
   (let [{current :provider} (home/config)]
     (when (or (nil? current)
-              (and (not= current id) (yes? (str "Use " id " by default instead of " current "?"))))
+              (and (not= current id) ((:yes? ui) (str "Use " id " by default instead of " current "?"))))
       (home/set-setting! :provider id)
       (say id " is now the default provider."))))
 
-(defn- choose []
-  (let [ids (vec (keys provider/providers))]
-    (say "Syzygy works with the AI that you already have an account for:")
-    (doseq [[n id status] (map vector (rest (range)) ids (pmap provider/inspect ids)) :let [{:keys [name account]} (provider/providers id)]]
-      (say (format "  %d) %-15s %-10s %s" n name account (str (when (= id "copilot") "Text only, no tools. ") (:message status)))))
-    (let [answer (some-> (ask "Which one do you want to use? ") str/lower-case)]
-      (or (get (into {} (map-indexed #(vector (str (inc %1)) %2)) ids) answer) (some #{answer} ids)
-          (util/fail! (str "Choose a provider: syzygy connect " (str/join "|" ids)))))))
+(defn- choose [ui]
+  (let [ids (vec (keys provider/providers))
+        statuses ((:waiting ui) "Looking for your accounts" #(doall (pmap provider/inspect ids)))
+        chosen ((:choose ui) "Which AI do you want to use? Syzygy works with an account that you already have."
+                             (for [[id status] (map vector ids statuses) :let [{:keys [name account]} (provider/providers id)]]
+                               {:label name :description (str account " account. " (when (= id "copilot") "Text only, no tools. ") (:message status))}))]
+    (if chosen (nth ids chosen) (util/fail! (str "Choose a provider: syzygy connect " (str/join "|" ids))))))
 
 (defn setup!
   "Set up the provider, or ask which one. Returns its name."
-  [id]
+  [id & [ui]]
   (when-not (or (nil? id) (contains? provider/providers id))
     (util/fail! (str "Choose a provider: " (str/join ", " (keys provider/providers)))))
-  (let [id (or id (choose))
-        {:keys [state message version]} (->> (provider/inspect id) (ensure-installed id) (ensure-login id))]
+  (let [ui (or ui plain), id (or id (choose ui)), inspect #((:waiting ui) (str "Checking " (:name (provider/providers id))) (fn [] (provider/inspect id)))
+        {:keys [state message version]} (->> (inspect) (ensure-installed ui id) (ensure-login ui id))]
     (when (= :error state) (util/fail! message))
-    (make-default! id)
+    (make-default! ui id)
     (say (:name (provider/providers id)) " " version " is ready.")
     id))
 

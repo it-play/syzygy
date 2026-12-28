@@ -3,7 +3,7 @@
   (:require [clojure.string :as str]
             [syzygy.util :as util]))
 
-(defn- printable
+(defn printable
   "Drop control characters, so that tool output cannot move the cursor or hide text in a prompt."
   [text]
   (str/replace (str text) #"[\p{Cntrl}&&[^\n\t]]|[\x{200B}\x{202A}-\x{202E}\x{2060}-\x{2069}\x{FEFF}]" "�"))

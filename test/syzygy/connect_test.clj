@@ -66,7 +66,7 @@
 
 (deftest choosing-from-the-list
   (let [[out] (connect nil (atom ready) "2")]
-    (is (re-find #"3\) GitHub Copilot +GitHub +Text only" out))
+    (is (re-find #"3\) GitHub Copilot +GitHub account. Text only" out))
     (is (= "codex" (:provider (home/config)))))
   (is (str/includes? (first (connect nil (atom ready) "7")) "Choose a provider"))
   (is (str/includes? (first (connect nil (atom ready))) "Choose a provider")))
@@ -100,14 +100,14 @@
 
 (deftest commands
   (let [run (fn [& args] (let [err (java.io.StringWriter.)] [(with-out-str (binding [*err* err] (is (number? (cli/run args))))) (str err)]))]
-    (is (= (str (cli/version) "\n") (first (run "version")) (first (run "--version"))))
-    (is (re-matches #"development|\d+\.\d+\.\d+.*" (cli/version)))
+    (is (= (str (util/version) "\n") (first (run "version")) (first (run "--version"))))
+    (is (re-matches #"development|\d+\.\d+\.\d+.*" (util/version)))
     (is (str/includes? (second (run "connect" "gemini")) "Choose a provider"))
     (is (thrown-with-msg? Exception #"syzygy connect" (runtime/choose-provider {} nil)))))
 
 (deftest switching-inside-a-conversation
   (let [asked (atom []), ctx (s/ctx :complete (fn [{:keys [provider]}] (swap! asked conj provider) (s/final "ok")))]
-    (with-redefs [connect/setup! (fn [id] (or id "codex"))]
+    (with-redefs [connect/setup! (fn [id _] (or id "codex"))]
       (binding [*err* (java.io.StringWriter.)]
         (with-out-str (with-in-str "one\n/connect claude\ntwo\n/connect\nthree\n" (chat/run! ctx {:provider "claude" :workspace (str (s/workspace))})))
         (is (str/includes? (str *err*) "new conversation"))))
@@ -124,7 +124,7 @@
 (deftest the-first-start-sets-up-and-goes-on
   (let [steps (atom [])]
     (with-redefs [util/terminal? (constantly true)
-                  connect/setup! (fn [id] (swap! steps conj [:setup id]) (home/set-setting! :provider "codex") "codex")
+                  connect/setup! (fn [id _] (swap! steps conj [:setup id]) (home/set-setting! :provider "codex") "codex")
                   chat/run! (fn [_ options] (swap! steps conj [:chat (:provider options)]) 0)]
       (is (= 0 (cli/run []) (cli/run []) (cli/run ["claude"]))))
     (is (= [[:setup nil] [:chat "codex"] [:chat "codex"] [:chat "claude"]] @steps))))
