@@ -503,8 +503,10 @@ Esc stops the current turn. Ctrl-D, or Ctrl-C twice, leaves.")
    :hand-over #(hand-over! ui %)
    :greet (fn [provider] (change! ui block :title [{:spans [[:title (str "Syzygy " (util/version))]]} {:spans [[:dim (str "with " provider ". Type a message, or / for commands.")]]}]))
    :help keys-help
-   :describe (fn [{:keys [provider workspace commands]}]
-               (change! ui assoc :commands (vec commands) :status (str provider " · " (util/tilde workspace))))
+   :describe (fn [{:keys [provider workspace commands mode] {:keys [model effort]} :choice}]
+               (change! ui assoc :commands (vec commands)
+                        :status (str/join " · " (remove nil? [provider model (when effort (str effort " effort"))
+                                                            (when-not (contains? #{nil :ask} mode) (str (name mode) " mode")) (util/tilde workspace)]))))
    :remember #(change! ui assoc :history (vec %))
    :transcript (fn [messages]
                  (change! ui #(reduce (fn [state {:keys [role content]}]

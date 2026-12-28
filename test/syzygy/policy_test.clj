@@ -129,5 +129,6 @@
   (let [load (fn [text] (spit (io/file (home/dir) "config.edn") text) (home/config))]
     (is (= 5 (get-in (load "{:limits {:max-steps 5}}") [:limits :max-steps])))
     (is (pos? (get-in (load "{:limits {:max-steps 5}}") [:limits :context-tokens])))
-    (doseq [text ["{:mode :yolo}" "{:rules [{:tool \"shell\" :action :forbid}]}" "{:rule []}" "{:mode" "[]"]]
+    (doseq [text ["{:mode :yolo}" "{:rules [{:tool \"shell\" :action :forbid}]}" "{:rule []}" "{:mode" "[]"
+                  "{:providers {\"codex\" {:effort \"--x\"}}}" "{:providers {\"codex\" {:efort \"high\"}}}" "{:providers {\"gemini\" {}}}"]]
       (is (thrown? clojure.lang.ExceptionInfo (load text)) text))))

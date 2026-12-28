@@ -58,6 +58,18 @@
       (doseq [id (keys provider/providers)]
         (is (= "response" (:out (provider/ask! id prompt))))))))
 
+(deftest a-single-question-uses-the-chosen-model-and-effort
+  (home/set-setting! :providers "codex" :model "gpt-x")
+  (home/set-setting! :providers "codex" :effort "high")
+  (let [seen (atom {})]
+    (with-redefs [process/capture! (fn [argv env input timeout]
+                                    (if input
+                                      (do (swap! seen assoc input argv) {:exit 0 :out "ok"})
+                                      (fake-probe argv env input timeout)))]
+      (doseq [id ["codex" "copilot"]] (provider/ask! id id)))
+    (is (= ["--model" "gpt-x" "-c" "model_reasoning_effort=\"high\"" "-"] (take-last 5 (@seen "codex"))))
+    (is (= ["--model" "auto"] (take-last 2 (@seen "copilot"))))))
+
 (deftest copilot-records-its-conversation-in-a-folder-that-disappears
   (let [login (io/file s/*root* "user" ".copilot" "config.json"), used (atom nil)]
     (io/make-parents login)

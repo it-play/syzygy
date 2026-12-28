@@ -8,8 +8,10 @@
             [syzygy.compact :as compact]
             [syzygy.connect :as connect]
             [syzygy.discover :as discover]
+            [syzygy.home :as home]
             [syzygy.invoke :as invoke]
             [syzygy.memory :as memory]
+            [syzygy.model :as model]
             [syzygy.provider :as provider]
             [syzygy.question :as question]
             [syzygy.render :refer [printer say]]
@@ -69,6 +71,10 @@
    ["/skills" nil "list skills and agents; each can be called with /NAME"]
    ["/compact" nil "shorten this conversation now"]
    ["/connect" "[PROVIDER]" "set up or switch the AI provider"]
+   ;; Before /model, because Enter takes the first command that starts with the input.
+   ["/mode" "[MODE]" "choose what needs your approval, until you leave"]
+   ["/model" "[NAME]" "choose the model of the AI provider"]
+   ["/effort" "[LEVEL]" "choose how much the model thinks"]
    ["/help" nil "show this list"]
    ["/exit" nil "leave"]])
 
@@ -131,10 +137,79 @@
       (:id (nth found chosen))
       (util/fail! "Nothing was chosen."))))
 
+(defn- offers [ui provider]
+  ((:waiting ui) (str "Asking " (:name (provider/providers provider)) " what it offers") #(model/offers provider)))
+
+(defn- pick
+  "Returns what the user typed or picks from the names, or nil to leave it to the CLI."
+  [ui title typed names current]
+  (let [options (cons {:label "default" :description "left to the CLI"}
+                      (for [name names] (cond-> {:label name} (= name current) (assoc :description "current"))))
+        value (or typed
+                  (if-let [chosen ((:choose ui) title options)]
+                    (:label (nth options chosen))
+                    (util/fail! "Nothing was changed.")))]
+    (when-not (= "default" value) value)))
+
+(defn- set-choice!
+  "Change the :model or :effort of a provider in config.edn and in settings."
+  [settings provider k value]
+  (when-not (home/cli-value? value) (util/fail! (str "This cannot be a name: " value)))
+  (when-not (= value (get-in @settings [:providers provider k]))
+    (let [{:keys [providers]} (home/set-setting! :providers provider k value)]
+      (swap! settings assoc :providers providers))))
+
+(defn- choose-model! [settings ui provider typed]
+  (let [{:keys [name]} (provider/providers provider)
+        {current :model effort :effort} (get-in @settings [:providers provider])
+        {:keys [models] :as offered} (offers ui provider)
+        _ (when-not (or typed (seq models))
+            (util/fail! (str name " does not list its models here. Type /model NAME, or /model default.")))
+        value (pick ui "Which model?" typed (map :name models) current)
+        levels (model/levels offered value)]
+    (set-choice! settings provider :model value)
+    ;; Every request would fail with a level that the model does not have.
+    (when (and effort (seq levels) (not (some #{effort} levels)))
+      (set-choice! settings provider :effort nil)
+      (say "The effort is back at the default, because this model does not offer " effort "."))
+    (say name " now uses " (or value "its default model") ", also in later conversations."
+         (when-not (or (nil? value) (some #(= value (:name %)) models)) " The name is checked with your next message."))))
+
+(defn- choose-effort! [settings ui provider typed]
+  (let [{chosen :model current :effort} (get-in @settings [:providers provider])
+        levels (model/levels (offers ui provider) chosen)
+        value (pick ui "How much effort?" (some-> typed str/lower-case) levels current)]
+    (when (and value (seq levels) (not (some #{value} levels)))
+      (util/fail! (str "Choose one of: " (str/join ", " (cons "default" levels)))))
+    (set-choice! settings provider :effort value)
+    (say (:name (provider/providers provider)) " now uses " (if value (str value " effort") "its default effort")
+         ", also in later conversations.")))
+
+(def ^:private modes
+  [["ask" "asks before it changes files or runs commands"]
+   ["read-only" "changes no files and runs no commands"]
+   ["auto" "changes files without asking, but still asks before it runs commands"]])
+
+(defn- choose-mode!
+  "Change what needs approval. It is not saved, so that a wider mode never stays on unnoticed."
+  [settings ui typed]
+  (let [current (name (:mode @settings))
+        value (or (some-> typed str/lower-case)
+                  (if-let [chosen ((:choose ui) "Which mode?" (for [[label description] modes]
+                                                                {:label label :description (str description (when (= label current) " (current)"))}))]
+                    (first (nth modes chosen))
+                    (util/fail! "Nothing was changed.")))
+        description (or (get (into {} modes) value)
+                        (util/fail! (str "Choose one of: " (str/join ", " (map first modes)))))]
+    (swap! settings assoc :mode (keyword value))
+    (say "Syzygy now " description ". This lasts until you leave. The default is :mode in config.edn.")))
+
 (defn run!
   "Hold a conversation until the user leaves. ui has the functions of plain."
   [{:keys [db config] :as ctx} {:keys [workspace session-id worktree ui] :or {ui plain} first-provider :provider}]
   (let [current (atom first-provider)
+        ;; /model, /effort and /mode change it for the turns that follow.
+        settings (atom config)
         create #(let [id (store/create-session! db {:provider @current :workspace workspace})]
                   (when worktree (say "Working in " (worktree/create! db id workspace)))
                   id)
@@ -150,7 +225,7 @@
                      (say "The last turn was interrupted. /continue picks it up; a new message drops it."))
                    (:id session)))
         turn (fn [id f]
-               ((:interruptible ui) (assoc ctx :on-event ((:printer ui) id)) f))]
+               ((:interruptible ui) (assoc ctx :config @settings :on-event ((:printer ui) id)) f))]
     ((:greet ui) (:name (provider/providers (or first-provider (provider-of (some->> session-id (store/find-session db) :id))))))
     ((:remember ui) (store/recent-inputs db 100))
     (doseq [warning (:warnings (discover/catalog ctx workspace))] (say "Warning: " warning))
@@ -160,6 +235,7 @@
     (loop [id (some-> session-id resume)]
       (doseq [notice (first (reset-vals! notices []))] (say notice))
       ((:describe ui) {:provider (:name (provider/providers (provider-of id))) :workspace (here id)
+                       :mode (:mode @settings) :choice (model/choice @settings (or (when id (store/session db id)) {:provider @current}))
                        :commands (lazy-cat (for [[command hint description] built-in] {:command command :hint hint :description description})
                                            (invoke/commands ctx (here id)))})
       (let [line ((:read ui))
@@ -188,6 +264,9 @@
                             (if (and id (not= provider (:provider (store/session db id))))
                               (do (say "This starts a new conversation. /sessions lists the previous one.") (leave-worktree! db id))
                               id))
+               "/mode" (do (choose-mode! settings ui argument) id)
+               "/model" (do (choose-model! settings ui (provider-of id) argument) id)
+               "/effort" (do (choose-effort! settings ui (provider-of id) argument) id)
                "/compact" (let [result (when id (turn id #(compact/compact! % (store/session db id) :force true)))]
                             (say (cond (nil? result) "Nothing to shorten."
                                        (:failed result) (str "Could not shorten it: " (:failed result))

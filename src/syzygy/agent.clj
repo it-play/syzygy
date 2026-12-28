@@ -204,16 +204,15 @@
   [{:keys [db config complete tools session cancel turn-id] :as ctx}]
   (loop [notice nil, attempts 0]
     (let [current (store/session db (:id session))
-          model (or (:model current) (get-in config [:providers (:provider current) :model]))
           blocks (prompt/blocks db current (store/messages db (:id session))
                                 (store/calls-by-message db (:id session)))
           {:keys [add flush]} (delta-sink ctx)
-          reply (complete {:provider (:provider current)
-                           :model model
-                           :system (:prompt current)
-                           :blocks (cond-> blocks notice (conj (prompt/notice current notice)))
-                           :on-delta add :cancel cancel
-                           :timeout-ms (get-in config [:limits :model-timeout-ms])})
+          reply (complete (merge (model/choice config current)
+                                 {:provider (:provider current)
+                                  :system (:prompt current)
+                                  :blocks (cond-> blocks notice (conj (prompt/notice current notice)))
+                                  :on-delta add :cancel cancel
+                                  :timeout-ms (get-in config [:limits :model-timeout-ms])}))
           ;; The provider decides whether tools exist. Text can never turn into a call.
           reply (if (and (= :tool-calls (:type reply)) (empty? tools))
                   {:type :error :error :invalid-reply :message "No tools are available in this session."}

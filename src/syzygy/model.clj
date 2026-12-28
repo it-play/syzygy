@@ -17,6 +17,12 @@
 
 (defn tools? [id] (= :structured (:reply (capabilities id))))
 
+(defn choice
+  "The :model and :effort for the requests of a session. A session has its own model when the
+  definition of an agent names one. Its effort is left to the CLI, because levels differ between models."
+  [config {:keys [provider model]}]
+  (if model {:model model} (select-keys (get-in config [:providers provider]) [:model :effort])))
+
 ;; Every field is required and arguments is a string because Codex accepts only strict schemas.
 (def reply-schema
   {"type" "object"
@@ -167,36 +173,37 @@
 (defn- file-writer [^java.io.File temp]
   (fn [name text] (let [f (io/file temp name)] (spit f text) (str f))))
 
-(defn- codex-args [system-file schema-file model web-search]
+(defn- codex-args [system-file schema-file choice web-search]
   (-> ["exec" "--ignore-user-config" "--ignore-rules" "--sandbox" "read-only"
        "--ephemeral" "--skip-git-repo-check" "--json"
        "--output-schema" schema-file
        "-c" (str "model_instructions_file=" (util/to-json system-file))
        "-c" (str "web_search=\"" web-search "\"") "-c" "project_doc_max_bytes=0"]
       (into (mapcat #(vector "--disable" %)) codex-features)
-      (cond-> model (conj "--model" model))
+      (into (provider/choice-args "codex" choice))
       (conj "-")))
 
-(defn- request [id {:keys [system blocks model]} ^java.io.File temp]
+(defn- request [id {:keys [system blocks] :as options} ^java.io.File temp]
   (let [file (file-writer temp)
         ;; Files keep the prompt, which contains memories, out of the process list.
         system-file (when-not (= id "copilot") (file "system.md" system))]
     (case id
-      "claude" {:args (cond-> ["--print" "--safe-mode" "--tools" "" "--no-session-persistence"
-                               "--system-prompt-file" system-file
-                               "--input-format" "stream-json" "--output-format" "stream-json"
-                               "--verbose" "--include-partial-messages"
-                               "--json-schema" (util/to-json reply-schema)]
-                        model (conj "--model" model))
+      "claude" {:args (into ["--print" "--safe-mode" "--tools" "" "--no-session-persistence"
+                             "--system-prompt-file" system-file
+                             "--input-format" "stream-json" "--output-format" "stream-json"
+                             "--verbose" "--include-partial-messages"
+                             "--json-schema" (util/to-json reply-schema)]
+                            (provider/choice-args id options))
                 :input (str (claude-input blocks) "\n")
                 :reader read-claude}
-      "codex" {:args (codex-args system-file (file "schema.json" (util/to-json reply-schema)) model "disabled")
+      "codex" {:args (codex-args system-file (file "schema.json" (util/to-json reply-schema)) options "disabled")
                :input (str/join "\n\n" blocks)
                :reader read-codex}
-      "copilot" {:args ["--no-ask-user" "--no-auto-update" "--model" (or model "auto")
-                        "--no-custom-instructions" "--disable-builtin-mcps"
-                        "--deny-tool" "shell" "write" "read" "url" "memory"
-                        "--no-color" "--output-format" "json"]
+      "copilot" {:args (into ["--no-ask-user" "--no-auto-update"
+                              "--no-custom-instructions" "--disable-builtin-mcps"
+                              "--deny-tool" "shell" "write" "read" "url" "memory"
+                              "--no-color" "--output-format" "json"]
+                             (provider/choice-args id options))
                  :input (str/join "\n\n" (cons system blocks))
                  :reader read-copilot})))
 
@@ -251,6 +258,34 @@
            (when (= :auth (:error reply)) (swap! ready dissoc provider))
            reply)))))
 
+;; What a user can choose. Only Codex lists the models of the account.
+
+(def ^:private documented
+  {"claude" {:models [{:name "fable"} {:name "opus"} {:name "sonnet"} {:name "haiku"}] :levels ["low" "medium" "high" "xhigh" "max"]}
+   "copilot" {:models [] :levels ["none" "minimal" "low" "medium" "high" "xhigh" "max"]}})
+
+(defn- codex-models []
+  (let [{:keys [exit out]} (process/capture! (provider/command "codex" ["debug" "models"])
+                                             (provider/provider-env (System/getenv)) nil 20)]
+    (when (zero? exit)
+      (vec (for [{:strs [slug visibility supported_reasoning_levels]} (get (util/from-json out) "models")
+                 :when (= "list" visibility)]
+             {:name slug :levels (mapv #(get % "effort") supported_reasoning_levels)})))))
+
+(defn offers
+  "Returns :models, each with a :name and sometimes its own :levels of effort, and all :levels of
+  the provider. Both are empty when Codex does not answer."
+  [id]
+  (if (= id "codex")
+    (let [models (try (codex-models) (catch Exception _ nil))]
+      {:models (vec models) :levels (vec (distinct (mapcat :levels models)))})
+    (documented id)))
+
+(defn levels
+  "The levels of effort of a model. For a model without its own, all that the provider has."
+  [{:keys [models levels]} model]
+  (or (:levels (first (filter #(= model (:name %)) models))) levels))
+
 ;; Web search. The CLI gets its own search tool and nothing else.
 
 (def ^:private search-schema
@@ -272,7 +307,7 @@
                                "--json-schema" (util/to-json search-schema)]
                         model (conj "--model" model))
                 :input (str (claude-input [text]) "\n") :reader read-claude}
-      "codex" {:args (codex-args system-file (file "schema.json" (util/to-json search-schema)) model "live")
+      "codex" {:args (codex-args system-file (file "schema.json" (util/to-json search-schema)) {:model model} "live")
                :input text :reader read-codex})))
 
 (defn- found-text

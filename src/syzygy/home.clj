@@ -71,9 +71,11 @@
 
 (def default-config
   {:provider nil
-   ;; :ask, :read-only or :auto. See syzygy.policy.
+   ;; :ask, :read-only or :auto. See syzygy.policy. /mode changes it until the user leaves.
    :mode :ask
    :rules []
+   ;; For each provider :model, :effort and :search-model, such as {"codex" {:effort "high"}}.
+   ;; What is missing is left to the CLI. /model and /effort change the first two.
    :providers {}
    :mcp {}
    ;; :network is :none, :local or :all. :write adds directories. See syzygy.sandbox.
@@ -100,6 +102,11 @@
   [checks]
   (fn [value] (and (map? value) (every? (fn [[k v]] (some-> (checks k) (as-> check (check v)))) value))))
 
+(defn cli-value?
+  "True for nothing and for a name that can be passed to a CLI without being taken for an option."
+  [value]
+  (or (nil? value) (and (string? value) (some? (re-matches #"[A-Za-z0-9][\w.:/@\[\]-]*" value)))))
+
 (def ^:private config-checks
   {:provider #(or (nil? %) (string? %))
    :mode #{:ask :read-only :auto}
@@ -109,7 +116,8 @@
                                (contains? #{:allow :ask :deny} (:action %))
                                (or (nil? (:match %)) (string? (:match %))))
                          rules)))
-   :providers map?
+   :providers (let [check (settings {:model cli-value? :effort cli-value? :search-model cli-value?})]
+                #(and (map? %) (every? (fn [[id chosen]] (and (contains? #{"claude" "codex" "copilot"} id) (check chosen))) %)))
    :mcp #(and (map? %) (every? (fn [[k v]] (and (string? k) (seq (:command v)))) %))
    :limits #(and (map? %) (every? nat-int? (vals %)))
    :sandbox (settings {:enabled boolean?
@@ -140,7 +148,7 @@
 (defn- with-setting
   "Every way to put a setting into the text of config.edn. A place inside a comment is one of them."
   [text section k value]
-  (let [entry (str k " " (pr-str value))
+  (let [section (pr-str section), k (pr-str k), entry (str k " " (pr-str value))
         places (fn [pattern] (let [m (re-matcher pattern text)] (loop [found []] (if (.find m) (recur (conj found (.end m))) found))))]
     (concat
      (for [start (places (re-pattern (str section "\\s*\\{")))
@@ -166,8 +174,17 @@
             (for [start (keep-indexed #(when (= \{ %2) (inc %1)) text) :let [others (subs text start)]]
               (str (subs text 0 start) entry (when-not (re-find #"^\s*\}" others) "\n ") others)))))
 
+(defn- edits
+  "Every way to change the setting at the end of a path of keys."
+  [text path value]
+  (let [[section k] (take-last 2 path)]
+    (cond (nil? (next path)) (with-entry text (first path) value)
+          (= 2 (count path)) (with-setting text section k value)
+          ;; Where the inner section is missing, it is added as a whole.
+          :else (concat (with-setting text section k value) (edits text (butlast path) {k value})))))
+
 (defn set-setting!
-  "Change one setting in config.edn, in a section or at the top. The rest of the file, comments
+  "Change one setting in config.edn, at the top or in sections. The rest of the file, comments
   included, stays as it is."
   [& setting]
   (config)
@@ -177,9 +194,9 @@
         text (if (str/blank? text) "{}\n" text)
         wanted (assoc-in (or (edn/read-string text) {}) keys value)
         changed (first (filter #(= wanted (try (edn/read-string %) (catch Exception _ nil)))
-                               (apply (if (next keys) with-setting with-entry) text setting)))]
+                               (edits text keys value)))]
     (when-not changed
-      (util/fail! (str "Could not edit " file ". Set " (if (next keys) (str (first keys) " {" (second keys) " " (pr-str value) "}") (str (first keys) " " (pr-str value)))
+      (util/fail! (str "Could not edit " file ". Set " (str/replace (pr-str (assoc-in {} keys value)) #"^\{|\}$" "")
                        " there yourself.")))
     (dir)
     (write-private! file changed)

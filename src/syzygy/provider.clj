@@ -33,13 +33,24 @@
               :account? chatgpt-account?
               :account "ChatGPT"
               :ask ["exec" "--ignore-user-config" "--sandbox" "read-only"
-                    "--ephemeral" "--skip-git-repo-check" "-"]}
+                    "--ephemeral" "--skip-git-repo-check"]}
    "copilot" {:name "GitHub Copilot"
               :login ["login"]
               :account "GitHub"
-              :ask ["--silent" "--no-ask-user" "--no-auto-update" "--model" "auto"
+              :ask ["--silent" "--no-ask-user" "--no-auto-update"
                     "--no-custom-instructions" "--disable-builtin-mcps"
                     "--deny-tool" "shell" "write" "--no-color"]}})
+
+(defn choice-args
+  "The arguments for a chosen :model and :effort. What is not chosen is left to the CLI."
+  [id {:keys [model effort]}]
+  (let [model (or model (when (= id "copilot") "auto"))]
+    (cond-> []
+      model (conj "--model" model)
+      effort (into (case id
+                     "claude" ["--effort" effort]
+                     "codex" ["-c" (str "model_reasoning_effort=" (json/write-str effort))]
+                     "copilot" ["--reasoning-effort" effort])))))
 
 (defn- override [id] (System/getenv (str "SYZYGY_" (str/upper-case id) "_BIN")))
 
@@ -124,5 +135,7 @@
   (let [{:keys [state message]} (inspect id)]
     (if (= :error state)
       {:exit 1 :err message}
-      (let [run (fn [env] (process/capture! (command id (:ask (providers id))) (merge (provider-env (System/getenv)) env) prompt 300))]
+      (let [args (cond-> (into (:ask (providers id)) (choice-args id (get-in (home/config) [:providers id])))
+                   (= id "codex") (conj "-"))
+            run (fn [env] (process/capture! (command id args) (merge (provider-env (System/getenv)) env) prompt 300))]
         (if (= id "copilot") (home/with-temp-dir #(run (private-home id %))) (run nil))))))

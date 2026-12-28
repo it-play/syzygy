@@ -5,6 +5,7 @@
             [clojure.test :refer [deftest is testing use-fixtures]]
             [syzygy.cancel :as cancel]
             [syzygy.model :as model]
+            [syzygy.process :as process]
             [syzygy.provider :as provider]
             [syzygy.support :as s]
             [syzygy.util :as util]))
@@ -63,6 +64,22 @@
         {:keys [type text args]} (ask "copilot" [{:type "assistant.message" :data {:content json}} {:type "result" :exitCode 0}])]
     (is (= [:final json] [type text]))
     (is (str/includes? args "--deny-tool\nshell\nwrite\nread"))))
+
+(deftest model-and-effort-reach-the-cli
+  (let [args (fn [id options] (:args (apply ask id [] (mapcat identity options))))]
+    (is (str/includes? (args "claude" {:model "opus" :effort "high"}) "--model\nopus\n--effort\nhigh\n"))
+    (is (str/includes? (args "codex" {:model "gpt-x" :effort "high"}) "--model\ngpt-x\n-c\nmodel_reasoning_effort=\"high\"\n-\n"))
+    (is (str/includes? (args "copilot" {:effort "high"}) "--model\nauto\n--reasoning-effort\nhigh\n"))
+    (is (not (re-find #"--model|effort" (args "claude" {}))) "what is not chosen is left to the CLI")))
+
+(deftest codex-lists-its-models
+  (with-redefs [process/capture! (constantly {:exit 0 :out (util/to-json {:models [{:slug "a" :visibility "list" :supported_reasoning_levels [{:effort "low"} {:effort "high"}]}
+                                                                                   {:slug "b" :visibility "hide" :supported_reasoning_levels [{:effort "ultra"}]}]})})]
+    (let [offered (model/offers "codex")]
+      (is (= ["a"] (map :name (:models offered))))
+      (is (= ["low" "high"] (model/levels offered "a") (model/levels offered nil) (model/levels offered "other")))))
+  (with-redefs [process/capture! (fn [& _] (throw (java.io.IOException. "missing")))]
+    (is (= {:models [] :levels []} (model/offers "codex")))))
 
 (deftest failures-are-classified
   (is (= :usage-limit (:error (ask "claude" [(claude-result nil {:is_error true :result "You've hit your limit · resets 5pm"})] :exit 1))))

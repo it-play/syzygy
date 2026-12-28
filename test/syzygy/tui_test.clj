@@ -5,6 +5,7 @@
             [syzygy.cancel :as cancel]
             [syzygy.chat :as chat]
             [syzygy.markdown :as markdown]
+            [syzygy.model :as model]
             [syzygy.runtime :as runtime]
             [syzygy.support :as s]
             [syzygy.terminal :as terminal]
@@ -154,6 +155,16 @@
             (type! "Sure?" "\u001b[A\r" true)
             (type! "exhausted" "\u0004")))
     (is (re-find #"(?s)Answer: A; C.*Answer: 태은.*The user skipped this" (str (:blocks (second @requests)))))))
+
+(deftest the-status-shows-what-was-chosen
+  (with-redefs [model/offers (constantly {:models [{:name "big"}] :levels ["low" "high"]})]
+    (talk {} (fn [type!]
+               (type! "Type a message" "/model\r")
+               (type! "Which model?" "\u001b[B\r" true)
+               (type! "Claude Code · big · " "/effort high\r")
+               (type! "big · high effort · " "/mode\r")
+               (type! "Which mode?" "\u001b[B\r" true)
+               (type! "high effort · read-only mode" "\u0004")))))
 
 (deftest stopping-a-turn
   (let [stopped (promise)]

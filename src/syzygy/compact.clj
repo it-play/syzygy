@@ -57,9 +57,10 @@
         (if (and (not force) (< pruned (* 0.7 limit)))
           {:before before :after pruned :summary? false}
           (let [old (subvec messages 0 cut)
+                chosen (model/choice config session)
                 {:keys [type text message]}
                 (complete {:provider (:provider session)
-                           :model (get-in config [:providers (:provider session) :model])
+                           :model (:model chosen) :effort (:effort chosen)
                            :system (str (format "The conversation arrives as blocks that start with [[%s KIND]]. " (:boundary session))
                                         instructions
                                         (when (model/tools? (:provider session))
