@@ -37,7 +37,8 @@
   [config id]
   (let [id (or id (:provider config))]
     (when-not (contains? provider/providers id)
-      (util/fail! (str "Choose a provider: " (str/join ", " (keys provider/providers)))))
+      (util/fail! (str "Choose a provider: " (str/join ", " (keys provider/providers))
+                       (when-not id ". To set one up and make it the default, run: syzygy connect"))))
     id))
 
 (defn unattended [_] {:decision :unattended})

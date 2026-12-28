@@ -1,12 +1,14 @@
 (ns syzygy.cli
   (:gen-class)
-  (:require [clojure.string :as str]
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
             [syzygy.provider :as provider])
   (:import [clojure.lang ExceptionInfo]
            [java.io IOException]))
 
 (def usage
   (str "Syzygy | local agent harness\n\n"
+       "  syzygy connect [provider]       Set up a provider: its official CLI, login and default\n"
        "  syzygy doctor [provider]        Check installation and login\n"
        "  syzygy login <provider>         Sign in using the official CLI\n"
        "  syzygy ask <provider> <prompt>  Send one request (- reads stdin)\n"
@@ -25,8 +27,14 @@
        "  syzygy approve|deny <id>        Decide about a call\n"
        "  syzygy answer <id>              Answer a question\n"
        "  syzygy client <action>          Manage access for other clients\n"
-       "  syzygy attach <session>         Follow a session through the daemon\n\n"
+       "  syzygy attach <session>         Follow a session through the daemon\n"
+       "  syzygy version                  Show the installed version\n\n"
        "Providers: " (str/join ", " (keys provider/providers))))
+
+(defn version
+  "Written into the JAR by build.clj."
+  []
+  (if-let [file (io/resource "syzygy/version.txt")] (str/trim (slurp file)) "development"))
 
 (defn- error! [code message]
   (binding [*out* *err*] (println message))
@@ -63,8 +71,13 @@
     (contains? agent-commands cmd)
     ((requiring-resolve 'syzygy.commands/run-command) cmd (if id (cons id args) args))
 
+    (and (contains? #{"version" "--version"} cmd) (nil? id)) (do (println (version)) 0)
+
+    (and (= cmd "connect") (empty? args) (or (nil? id) (contains? provider/providers id)))
+    ((requiring-resolve 'syzygy.connect/connect!) id)
+
     (and (= cmd "doctor") (nil? id)) (doctor nil)
-    (not (contains? #{"doctor" "login" "ask"} cmd)) (error! 2 usage)
+    (not (contains? #{"connect" "doctor" "login" "ask"} cmd)) (error! 2 usage)
     (not (contains? provider/providers id))
     (error! 2 (str "Choose a provider: " (str/join ", " (keys provider/providers))))
 

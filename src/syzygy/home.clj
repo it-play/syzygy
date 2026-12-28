@@ -155,17 +155,32 @@
      (for [start (places #"\{") :let [others (subs text start)]]
        (str (subs text 0 start) section " {" entry "}" (when-not (re-find #"^\s*\}" others) "\n ") others)))))
 
+(defn- with-entry
+  "The same for a setting that is not part of a section."
+  [text k value]
+  (let [entry (str k " " (pr-str value))
+        existing (re-matcher (re-pattern (str k "\\s+(\"[^\"]*\"|[^\\s,}]+)")) text)
+        replaced (loop [found []]
+                   (if (.find existing) (recur (conj found (str (subs text 0 (.start existing)) entry (subs text (.end existing))))) found))]
+    (concat replaced
+            (for [start (keep-indexed #(when (= \{ %2) (inc %1)) text) :let [others (subs text start)]]
+              (str (subs text 0 start) entry (when-not (re-find #"^\s*\}" others) "\n ") others)))))
+
 (defn set-setting!
-  "Change one setting in config.edn. The rest of the file, comments included, stays as it is."
-  [section k value]
+  "Change one setting in config.edn, in a section or at the top. The rest of the file, comments
+  included, stays as it is."
+  [& setting]
   (config)
-  (let [file (.getCanonicalFile (path "config.edn"))
+  (let [keys (butlast setting), value (last setting)
+        file (.getCanonicalFile (path "config.edn"))
         text (if (.isFile file) (slurp file) "")
         text (if (str/blank? text) "{}\n" text)
-        wanted (assoc-in (or (edn/read-string text) {}) [section k] value)
-        changed (first (filter #(= wanted (try (edn/read-string %) (catch Exception _ nil))) (with-setting text section k value)))]
+        wanted (assoc-in (or (edn/read-string text) {}) keys value)
+        changed (first (filter #(= wanted (try (edn/read-string %) (catch Exception _ nil)))
+                               (apply (if (next keys) with-setting with-entry) text setting)))]
     (when-not changed
-      (util/fail! (str "Could not edit " file ". Set " section " {" k " " (pr-str value) "} there yourself.")))
+      (util/fail! (str "Could not edit " file ". Set " (if (next keys) (str (first keys) " {" (second keys) " " (pr-str value) "}") (str (first keys) " " (pr-str value)))
+                       " there yourself.")))
     (dir)
     (write-private! file changed)
     (config)))
