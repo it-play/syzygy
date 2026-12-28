@@ -82,8 +82,8 @@
       <gap>셸 샌드박스는 macOS에서만 동작한다. 명령이 만든 파일을 나중에 실행하는 것과 다른 프로세스의 환경 변수를 읽는 것은 막지 못한다.</gap>
       <gap>자동 시작은 launchd에 직접 등록해 확인했다. 재부팅 후 동작은 확인하지 않았다.</gap>
       <gap>Syzygy가 강제 종료되면 이미 시작한 명령은 계속 실행될 수 있다.</gap>
-      <gap>릴리스 워크플로는 아직 실행하지 않았다. 설치 파일은 macOS arm64에서 직접 만들어 확인했다.</gap>
-      <gap>macOS 외의 환경에서는 실행하지 않았다.</gap>
+      <gap>Linux와 Intel Mac에서는 릴리스 워크플로의 자동 테스트와 설치 확인만 했다. 실제 공급자를 연결해 사용한 환경은 macOS arm64뿐이다.</gap>
+      <gap>Claude Code의 공식 설치와 새 로그인 과정은 connect에서 실행해 보지 않았다.</gap>
     </verification>
   </baseline>
 
