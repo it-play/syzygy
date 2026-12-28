@@ -3,13 +3,16 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
+            [syzygy.chat :as chat]
             [syzygy.cli :as cli]
             [syzygy.connect :as connect]
             [syzygy.home :as home]
             [syzygy.process :as process]
             [syzygy.provider :as provider]
             [syzygy.runtime :as runtime]
-            [syzygy.support :as s]))
+            [syzygy.store :as store]
+            [syzygy.support :as s]
+            [syzygy.util :as util]))
 
 (use-fixtures :each s/temp-home)
 
@@ -40,7 +43,7 @@
   (let [[out ran] (connect "claude" (atom missing) "y")]
     (is (= ["curl" "bash" :login] ran))
     (is (str/includes? out "https://claude.ai/install.sh"))
-    (is (str/includes? out "Claude Code 9.0.0 is ready. Start with: syzygy chat\n"))
+    (is (str/includes? out "Claude Code 9.0.0 is ready.\nStart with: syzygy\n"))
     (is (= "claude" (:provider (home/config))))
     (is (empty? (.list (home/path "tmp"))))))
 
@@ -56,7 +59,7 @@
     (is (= [] ran)))
   (testing "the default only changes when the user agrees"
     (let [[out] (connect "codex" (atom ready) "n")]
-      (is (str/includes? out "syzygy chat codex"))
+      (is (str/includes? out "Start with: syzygy codex"))
       (is (= "claude" (:provider (home/config)))))
     (connect "codex" (atom ready) "y")
     (is (= "codex" (:provider (home/config))))))
@@ -101,3 +104,27 @@
     (is (re-matches #"development|\d+\.\d+\.\d+.*" (cli/version)))
     (is (str/includes? (second (run "connect" "gemini")) "Choose a provider"))
     (is (thrown-with-msg? Exception #"syzygy connect" (runtime/choose-provider {} nil)))))
+
+(deftest switching-inside-a-conversation
+  (let [asked (atom []), ctx (s/ctx :complete (fn [{:keys [provider]}] (swap! asked conj provider) (s/final "ok")))]
+    (with-redefs [connect/setup! (fn [id] (or id "codex"))]
+      (binding [*err* (java.io.StringWriter.)]
+        (with-out-str (with-in-str "one\n/connect claude\ntwo\n/connect\nthree\n" (chat/run! ctx {:provider "claude" :workspace (str (s/workspace))})))
+        (is (str/includes? (str *err*) "new conversation"))))
+    (is (= ["claude" "claude" "codex"] @asked))
+    (is (= {"claude" 1 "codex" 1} (frequencies (map :provider (store/sessions (:db ctx) {:kinds ["chat"]})))))))
+
+(deftest a-mistyped-provider-does-not-end-the-conversation
+  (let [requests (atom []), ctx (s/ctx :complete (fn [r] (swap! requests conj r) (s/final "ok"))), err (java.io.StringWriter.)]
+    (binding [*err* err]
+      (with-out-str (with-in-str "/connect gemini\nhello\n" (chat/run! ctx {:provider "claude" :workspace (str (s/workspace))}))))
+    (is (re-find #"(?s)Syzygy with Claude Code.*Choose a provider: claude, codex, copilot" (str err)))
+    (is (= 1 (count @requests)))))
+
+(deftest the-first-start-sets-up-and-goes-on
+  (let [steps (atom [])]
+    (with-redefs [util/terminal? (constantly true)
+                  connect/setup! (fn [id] (swap! steps conj [:setup id]) (home/set-setting! :provider "codex") "codex")
+                  chat/run! (fn [_ options] (swap! steps conj [:chat (:provider options)]) 0)]
+      (is (= 0 (cli/run []) (cli/run []) (cli/run ["claude"]))))
+    (is (= [[:setup nil] [:chat "codex"] [:chat "codex"] [:chat "claude"]] @steps))))

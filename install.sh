@@ -123,11 +123,11 @@ install_syzygy() {
   done
 
   case :$PATH: in
-    *":$bin:"*) say "Next: syzygy connect" ;;
+    *":$bin:"*) say "Start it with: syzygy" ;;
     *)
       say "$bin is not on your PATH. Add this line to the settings of your shell, such as ~/.zshrc:"
       say "  export PATH=\"$bin:\$PATH\""
-      say "Next: $command connect" ;;
+      say "Start it with: $command" ;;
   esac
 }
 

@@ -2,15 +2,26 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is]]
             [syzygy.cli :as cli]
-            [syzygy.provider :as provider])
+            [syzygy.commands :as commands]
+            [syzygy.provider :as provider]
+            [syzygy.util :as util])
   (:import [java.io StringWriter]))
 
 (defn- invoke [& args]
   (binding [*out* (StringWriter.) *err* (StringWriter.)]
     {:exit (cli/run args) :out (str *out*) :err (str *err*)}))
 
+(deftest a-conversation-opens-without-a-command
+  (let [opened (atom [])]
+    (with-redefs [commands/run-command (fn [command args] (swap! opened conj [command (vec args)]) 0)
+                  util/terminal? (constantly true)]
+      (doseq [args [[] ["codex"] ["--resume" "s_1"] ["claude" "--worktree"]]] (is (= 0 (:exit (apply invoke args)))))
+      (is (str/includes? (:out (invoke "--help")) "syzygy ask")))
+    (is (= [["chat" []] ["chat" ["codex"]] ["chat" ["--resume" "s_1"]] ["chat" ["claude" "--worktree"]]] @opened))))
+
 (deftest usage-and-errors
-  (is (str/includes? (:out (invoke)) "syzygy ask"))
+  (with-redefs [util/terminal? (constantly false)]
+    (is (str/includes? (:out (invoke)) "syzygy ask")))
   (doseq [args [["unknown"] ["doctor" "unknown"] ["login" "codex" "extra"]
                 ["ask"] ["ask" "claude"] ["ask" "copilot" "  "]]]
     (let [{:keys [exit out err]} (apply invoke args)]

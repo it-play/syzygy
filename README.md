@@ -8,17 +8,20 @@ macOS와 Linux를 지원합니다.
 
 ```sh
 curl -fsSL https://github.com/it-play/syzygy/releases/latest/download/install.sh | sh
-syzygy connect    # 사용할 AI 연결
-syzygy chat       # 대화 시작
+syzygy
 ```
+
+처음 실행하면 사용할 AI를 고르고 로그인한 뒤 바로 대화를 시작합니다.
 
 ## 사용법
 
 | 명령 | 설명 |
 | --- | --- |
-| `syzygy chat` | 대화하기 |
+| `syzygy` | 대화 열기 |
+| `syzygy --resume ID` | 지난 대화 이어가기 |
 | `syzygy run "할 일"` | 작업 하나 맡기기 |
 | `syzygy session list` | 지난 대화 보기 |
+| `syzygy connect` | AI 추가하거나 바꾸기 |
 | `syzygy memory list` | 기억한 내용 보기 |
 | `syzygy --help` | 전체 명령 보기 |
 

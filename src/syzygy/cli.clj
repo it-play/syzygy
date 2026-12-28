@@ -2,18 +2,19 @@
   (:gen-class)
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [syzygy.provider :as provider])
+            [syzygy.provider :as provider]
+            [syzygy.util :as util])
   (:import [clojure.lang ExceptionInfo]
            [java.io IOException]))
 
 (def usage
   (str "Syzygy | local agent harness\n\n"
+       "  syzygy [provider]               Open a conversation (--resume ID continues one)\n"
        "  syzygy connect [provider]       Set up a provider: its official CLI, login and default\n"
        "  syzygy doctor [provider]        Check installation and login\n"
        "  syzygy login <provider>         Sign in using the official CLI\n"
        "  syzygy ask <provider> <prompt>  Send one request (- reads stdin)\n"
        "  syzygy verify [provider]        Test providers with real requests\n\n"
-       "  syzygy chat [provider]          Start a conversation (--resume ID continues one)\n"
        "  syzygy run [provider] <prompt>  Run one task with tools (--session ID continues one)\n"
        "  syzygy session <action>         List, show, cancel, keep or delete sessions\n"
        "  syzygy worktree <action>        List or remove separate checkouts\n"
@@ -63,8 +64,13 @@
   #{"chat" "run" "session" "memory" "skill" "job" "approvals" "approve" "deny"
     "daemon" "client" "attach" "verify" "worktree" "cleanup" "tools" "answer"})
 
-(defn run [[cmd id & args]]
+(defn- opens-chat? [cmd]
+  (or (and (nil? cmd) (util/terminal?)) (contains? provider/providers cmd) (contains? #{"--resume" "--worktree"} cmd)))
+
+(defn run [[cmd id & args :as all]]
   (cond
+    (opens-chat? cmd) ((requiring-resolve 'syzygy.commands/run-command) "chat" all)
+
     (and (contains? #{nil "--help" "-h" "help"} cmd) (nil? id))
     (do (println usage) 0)
 

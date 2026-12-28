@@ -6,9 +6,11 @@
             [syzygy.cancel :as cancel]
             [syzygy.cleanup :as cleanup]
             [syzygy.compact :as compact]
+            [syzygy.connect :as connect]
             [syzygy.discover :as discover]
             [syzygy.invoke :as invoke]
             [syzygy.memory :as memory]
+            [syzygy.provider :as provider]
             [syzygy.question :as question]
             [syzygy.render :refer [printer say]]
             [syzygy.runtime :as runtime]
@@ -60,6 +62,7 @@
 /memory          list saved memories
 /skills          list skills and agents; each can be called with /NAME
 /compact         shorten this conversation now
+/connect         set up or switch the AI provider
 /exit            leave (Ctrl-D also works)
 Ctrl-C stops the current turn.")
 
@@ -95,8 +98,9 @@ Ctrl-C stops the current turn.")
     (when-let [left (worktree/finish! db session-id)]
       (say left "\nIt stays there. Remove it with: syzygy worktree remove " (:id (worktree/of-session db session-id)) " --force"))))
 
-(defn run! [{:keys [db config] :as ctx} {:keys [provider workspace session-id worktree]}]
-  (let [create #(let [id (store/create-session! db {:provider provider :workspace workspace})]
+(defn run! [{:keys [db config] :as ctx} {:keys [workspace session-id worktree] first-provider :provider}]
+  (let [current (atom first-provider)
+        create #(let [id (store/create-session! db {:provider @current :workspace workspace})]
                   (when worktree (say "Working in " (worktree/create! db id workspace)))
                   id)
         here #(if % (:workspace (store/session db %)) workspace)
@@ -109,7 +113,7 @@ Ctrl-C stops the current turn.")
                    (:id session)))
         turn (fn [id f]
                (with-interrupt (assoc ctx :on-event (printer id)) f))]
-    (say "Type a message, or /help.")
+    (say (when first-provider (str "Syzygy with " (:name (provider/providers first-provider)) ". ")) "Type a message, or /help.")
     (doseq [warning (:warnings (discover/catalog ctx workspace))] (say "Warning: " warning))
     (when-let [soon (seq (cleanup/expiring db config 3))]
       (say (count soon) " conversations will be deleted within 3 days because nobody used them. See: syzygy session list"))
@@ -135,12 +139,18 @@ Ctrl-C stops the current turn.")
                                         "No memories"))
                            id)
                "/continue" (do (when-not (and id (turn id #(agent/resume-turn! % id))) (say "Nothing to continue.")) id)
+               "/connect" (let [provider (connect/setup! (some-> argument str/lower-case))]
+                            (reset! current provider)
+                            ;; A conversation stays with the provider that it began with.
+                            (if (and id (not= provider (:provider (store/session db id))))
+                              (do (say "This starts a new conversation. /sessions lists the previous one.") (leave-worktree! db id))
+                              id))
                "/compact" (let [result (when id (compact/compact! ctx (store/session db id) :force true))]
                             (say (cond (nil? result) "Nothing to shorten."
                                        (:failed result) (str "Could not shorten it: " (:failed result))
                                        :else (str "Shortened to about " (:after result) " tokens.")))
                             id)
-               (let [session (if id (store/session db id) {:workspace workspace :provider provider})
+               (let [session (if id (store/session db id) {:workspace workspace :provider @current})
                      prepared (invoke/prepare ctx session line)]
                  ;; A path at the start of a message is not a command.
                  (if (and (invoke/command line) (nil? prepared))

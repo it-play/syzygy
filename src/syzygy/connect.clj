@@ -66,18 +66,28 @@
 
 (defn- choose []
   (let [ids (vec (keys provider/providers))]
+    (say "Syzygy works with the AI that you already have an account for:")
     (doseq [[n id status] (map vector (rest (range)) ids (pmap provider/inspect ids)) :let [{:keys [name account]} (provider/providers id)]]
       (say (format "  %d) %-15s %-10s %s" n name account (str (when (= id "copilot") "Text only, no tools. ") (:message status)))))
     (let [answer (some-> (ask "Which one do you want to use? ") str/lower-case)]
       (or (get (into {} (map-indexed #(vector (str (inc %1)) %2)) ids) answer) (some #{answer} ids)
           (util/fail! (str "Choose a provider: syzygy connect " (str/join "|" ids)))))))
 
-(defn connect!
-  "Set up the provider, or ask which one. Returns the exit code."
+(defn setup!
+  "Set up the provider, or ask which one. Returns its name."
   [id]
+  (when-not (or (nil? id) (contains? provider/providers id))
+    (util/fail! (str "Choose a provider: " (str/join ", " (keys provider/providers)))))
   (let [id (or id (choose))
         {:keys [state message version]} (->> (provider/inspect id) (ensure-installed id) (ensure-login id))]
     (when (= :error state) (util/fail! message))
     (make-default! id)
-    (say (:name (provider/providers id)) " " version " is ready. Start with: syzygy chat" (when-not (= id (:provider (home/config))) (str " " id)))
+    (say (:name (provider/providers id)) " " version " is ready.")
+    id))
+
+(defn connect!
+  "The same as a command. Returns the exit code."
+  [id]
+  (let [id (setup! id)]
+    (say "Start with: syzygy" (when-not (= id (:provider (home/config))) (str " " id)))
     0))

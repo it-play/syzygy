@@ -51,3 +51,10 @@
   (let [regex (str/join ".*" (map #(java.util.regex.Pattern/quote %)
                                   (str/split pattern #"\*" -1)))]
     (boolean (re-matches (re-pattern (str "(?is)" regex)) text))))
+
+(defn terminal?
+  "Whether a person can type answers."
+  []
+  (boolean (when-let [console (System/console)]
+             ;; Since Java 22 a console exists even without a terminal.
+             (try (.isTerminal console) (catch IllegalArgumentException _ true)))))

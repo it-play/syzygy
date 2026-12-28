@@ -5,6 +5,7 @@
             [syzygy.attach :as attach]
             [syzygy.chat :as chat]
             [syzygy.cleanup :as cleanup]
+            [syzygy.connect :as connect]
             [syzygy.daemon :as daemon]
             [syzygy.db :as db]
             [syzygy.discover :as discover]
@@ -47,11 +48,6 @@
 
 (defn- usage! [text] (util/fail! (str "Usage: syzygy " text) {:exit 2}))
 
-(defn- terminal? []
-  (when-let [console (System/console)]
-    ;; Since Java 22 a console exists even without a terminal.
-    (try (.isTerminal console) (catch IllegalArgumentException _ true))))
-
 (defn- with-db [f]
   (let [db (db/open!)]
     (try (store/recover! db) (f db) (finally (db/close! db)))))
@@ -74,10 +70,12 @@
 
 (defn- chat [args]
   (let [[{:keys [resume worktree]} [provider & extra]] (parse-options args #{:worktree} #{:resume})]
-    (when (or extra (and resume worktree)) (usage! "chat [provider] [--worktree | --resume ID]"))
+    (when (or extra (and resume worktree)) (usage! "[provider] [--worktree | --resume ID]"))
+    ;; The first start leads through the setup and straight on to the conversation.
+    (when (and (util/terminal?) (not (or provider resume (:provider (home/config))))) (connect/setup! nil))
     (with-runtime {:approve (chat/approver)}
       (fn [ctx]
-        (chat/run! ctx {:provider (when-not resume (runtime/choose-provider (:config ctx) provider))
+        (chat/run! ctx {:provider (when-not (and resume (not provider)) (runtime/choose-provider (:config ctx) provider))
                         :workspace (home/workspace) :session-id resume :worktree worktree})))))
 
 (defn- run [args]
@@ -85,7 +83,7 @@
         [provider words] (provider-first args)
         prompt (if (= ["-"] words) (slurp *in*) (str/join " " words))]
     (when (or (str/blank? prompt) (and session worktree)) (usage! "run [provider] [--worktree | --session ID] <prompt>"))
-    (with-runtime {:approve (if (and (terminal?) (not= ["-"] words)) (chat/approver) runtime/unattended)}
+    (with-runtime {:approve (if (and (util/terminal?) (not= ["-"] words)) (chat/approver) runtime/unattended)}
       (fn [{:keys [db config] :as ctx}]
         (let [id (if session
                    (:id (store/find-session db session))
@@ -315,7 +313,7 @@
     (fn [db]
       (let [questions (or (some #(when (= id (:id %)) (get-in % [:args "questions"])) (store/awaiting-questions db))
                           (util/fail! (str "No question is waiting for " id)))]
-        (when (if (seq texts) (not= (count texts) (count questions)) (not (terminal?)))
+        (when (if (seq texts) (not= (count texts) (count questions)) (not (util/terminal?)))
           (util/fail! (str "Give one answer for each of the " (count questions) " questions") {:exit 2}))
         (if-let [answers (if (seq texts)
                            (mapv question/parse-answer questions texts)
