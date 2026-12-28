@@ -30,6 +30,11 @@
         (if previous (System/setProperty "syzygy.home" previous) (System/clearProperty "syzygy.home"))
         (home/delete-tree! root)))))
 
+(def rules-only
+  "Settings for tests of the approval rules. Where a sandbox is wanted but missing, as on Linux,
+  every command needs approval whatever the rules say."
+  {:sandbox {:enabled false :network :none :write []}})
+
 (defn workspace [] (io/file *root* "work"))
 
 (defn final [text] {:type :final :text text :usage {:input 10 :output 2}})

@@ -35,7 +35,7 @@
                {:tool "shell" :match "git push*" :action :ask}
                {:tool "shell" :match "*--force*" :action :deny}
                {:tool "write_*" :action :deny}]]
-    (are [command action] (= action (decide {:rules rules} "shell" {"command" command}))
+    (are [command action] (= action (decide (assoc s/rules-only :rules rules) "shell" {"command" command}))
       "git status" :allow
       "git push origin" :ask
       "git push --force" :deny
@@ -81,7 +81,8 @@
 
 (deftest session-approval-covers-only-what-was-shown
   (let [asked (atom [])
-        ctx (s/ctx :approve #(do (swap! asked conj (get-in % [:call :args])) {:decision :approve :scope :session})
+        ctx (s/ctx :config (merge home/default-config s/rules-only)
+                   :approve #(do (swap! asked conj (get-in % [:call :args])) {:decision :approve :scope :session})
                    :complete (s/scripted (atom [])
                                          (s/calls "shell" {"command" "echo a"} "shell" {"command" "echo a"} "shell" {"command" "echo b"})
                                          (s/calls "write_file" {"path" "a" "content" "1"} "write_file" {"path" "b" "content" "2"}

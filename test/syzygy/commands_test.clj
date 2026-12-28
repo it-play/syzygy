@@ -134,7 +134,7 @@ echo \"{\\\"type\\\":\\\"result\\\",\\\"subtype\\\":\\\"success\\\",\\\"is_error
   (let [script (io/file s/*root* "claude")]
     (spit script (str/replace fake-claude "SECONDS" (str seconds)))
     (.setExecutable script true)
-    (spit (io/file (home/dir) "config.edn") (pr-str {:rules rules}))))
+    (spit (io/file (home/dir) "config.edn") (pr-str (assoc s/rules-only :rules rules)))))
 
 (defn- syzygy
   "Run a command in its own JVM."

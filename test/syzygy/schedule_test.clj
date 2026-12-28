@@ -115,7 +115,7 @@
 (deftest only-harmless-temporary-failures-are-retried
   (let [outcome (fn [retries & replies]
                   (let [ctx (daemon-ctx :complete (apply s/scripted (atom []) replies)
-                                        :config (assoc syzygy.home/default-config :rules [{:tool "shell" :match "*" :action :allow}]))
+                                        :config (merge syzygy.home/default-config s/rules-only {:rules [{:tool "shell" :match "*" :action :allow}]}))
                         id (job! ctx :retries retries)]
                     (make-due! ctx 1000)
                     (daemon/tick! ctx)
