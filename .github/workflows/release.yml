@@ -1,0 +1,88 @@
+name: Release
+
+# An annotated tag such as v0.1.0 publishes a release with the message of the tag as its text.
+# Started by hand it only builds and tests.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: macos-arm64, runner: macos-15 }
+          - { platform: macos-x64, runner: macos-15-intel }
+          - { platform: linux-x64, runner: ubuntu-24.04 }
+          - { platform: linux-arm64, runner: ubuntu-24.04-arm }
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: DeLaGuardo/setup-clojure@904f30e4c15ed93873427f018aac3de830a2f04a # 13.8.0
+        with:
+          cli: latest
+      - name: Build
+        run: |
+          case $GITHUB_REF in refs/tags/v*) version=${GITHUB_REF_NAME#v} ;; *) version=0.0.0-dev ;; esac
+          clojure -T:build release :version "\"$version\""
+      - name: Test what is published
+        run: target/release/syzygy/runtime/bin/java --enable-native-access=ALL-UNNAMED -cp target/release/syzygy/lib/syzygy.jar:test clojure.main -m syzygy.test-runner
+      - name: Install and remove it as a user would
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          cd target
+          shasum -a 256 "syzygy-$PLATFORM.tar.gz" > SHA256SUMS
+          export SYZYGY_DOWNLOAD_URL="file://$PWD" SYZYGY_INSTALL_DIR="$RUNNER_TEMP/share" SYZYGY_BIN_DIR="$RUNNER_TEMP/bin"
+          sh ../install.sh
+          env -u JAVA_HOME PATH="$RUNNER_TEMP/bin:/usr/bin:/bin" syzygy version
+          env -u JAVA_HOME PATH="$RUNNER_TEMP/bin:/usr/bin:/bin" syzygy tools
+          sh ../install.sh --uninstall
+          test ! -e "$RUNNER_TEMP/share" && test ! -e "$RUNNER_TEMP/bin/syzygy"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.platform }}
+          path: target/syzygy-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: files
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The checkout only knows the commit, not the message of the tag.
+          git fetch --quiet --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          git tag --list --format='%(contents)' "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+          cp install.sh files/
+          cd files
+          sha256sum -- * > SHA256SUMS
+          case $GITHUB_REF_NAME in *-*) kind=--prerelease ;; *) kind=--latest ;; esac
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" "$kind" -- *

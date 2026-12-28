@@ -1,9 +1,26 @@
 #!/bin/sh
+# Starts Syzygy, both from an installation that includes Java and from the source.
 set -eu
+
+# The command as the user calls it. It stays the same when an update changes what it points to.
+SYZYGY_LAUNCHER=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+export SYZYGY_LAUNCHER
+
+file=$SYZYGY_LAUNCHER
+while [ -L "$file" ]; do
+  target=$(readlink "$file")
+  case $target in
+    /*) file=$target ;;
+    *) file=$(dirname "$file")/$target ;;
+  esac
+done
+root=$(cd "$(dirname "$file")/.." && pwd)
+
+if [ -x "$root/runtime/bin/java" ]; then
+  exec "$root/runtime/bin/java" -jar "$root/lib/syzygy.jar" "$@"
+fi
 
 SYZYGY_CWD=${SYZYGY_CWD:-$PWD}
 export SYZYGY_CWD
-cd "$(dirname "$0")/.."
-SYZYGY_LAUNCHER=$PWD/bin/syzygy
-export SYZYGY_LAUNCHER
+cd "$root"
 exec clojure -Srepro -M:run "$@"
