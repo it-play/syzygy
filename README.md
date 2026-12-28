@@ -4,44 +4,53 @@ Clojure로 만드는 개인용 에이전트 하네스입니다. 로컬에 설치
 
 ## 시작하기
 
-JDK 21 이상과 [Clojure CLI](https://clojure.org/guides/install_clojure)를 준비하고 사용할 공급자의 CLI를 설치합니다. 세 가지를 모두 설치할 필요는 없습니다.
+```sh
+curl -fsSL https://github.com/it-play/syzygy/releases/latest/download/install.sh | sh
+syzygy connect
+syzygy chat
+```
 
-| 공급자 | 실행 파일 | 로그인 방식 |
+설치에는 `curl`만 필요합니다. Java와 라이브러리는 함께 들어 있고 관리자 권한은 쓰지 않습니다. macOS와 Linux의 arm64, x64를 지원하며, 셸 샌드박스와 로그인 시 자동 시작은 macOS에서만 됩니다.
+
+### 공급자 연결
+
+Syzygy는 공급자의 공식 CLI를 통해 모델을 호출합니다. 설치할 때는 CLI가 없어도 되고, 쓰고 싶은 공급자만 나중에 연결하면 됩니다.
+
+| 공급자 | 이름 | 로그인 방식 |
 | --- | --- | --- |
 | [Claude Code](https://code.claude.com/docs/en/authentication) | `claude` | Claude.ai 계정 |
 | [Codex](https://developers.openai.com/codex/auth/) | `codex` | ChatGPT 계정 |
-| [GitHub Copilot](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli) | `copilot` 1.x | GitHub 계정 |
+| [GitHub Copilot](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli) | `copilot` 1.x | GitHub 계정, 텍스트 답변만 |
 
-저장소 루트에서 다음 명령으로 시작합니다. `./bin/syzygy`는 `clojure -Srepro -M:run`을 실행하는 셸 스크립트입니다. 다른 폴더에서 절대 경로로 실행하면 그 폴더가 작업 폴더가 됩니다.
+`syzygy connect`는 목록에서 고른 공급자를 준비합니다. CLI가 없으면 공식 설치 스크립트를 실행할지 묻고, 로그인이 필요하면 CLI의 로그인 화면을 엽니다. 처음 연결한 공급자가 기본값이 됩니다. 이미 설치하고 로그인했다면 그대로 사용합니다. `syzygy connect codex`처럼 이름을 바로 적어도 됩니다.
 
-```sh
-./bin/syzygy --help
-./bin/syzygy doctor
-./bin/syzygy doctor codex
-```
-
-`doctor`는 모델 요청 없이 설치 버전과 확인 가능한 로그인 방식을 표시합니다.
+`syzygy doctor`는 모델 요청 없이 설치 버전과 확인 가능한 로그인 방식을 표시합니다.
 
 - `READY`는 필요한 계정으로 로그인된 상태입니다. 잔여 사용량이나 요금제까지 확인하지는 않습니다.
 - `UNCHECKED`는 Copilot CLI가 실제 요청 시 인증을 확인한다는 의미입니다.
-- `ERROR`는 실행 파일이나 로그인 방식을 확인해야 한다는 의미입니다. 이때 `doctor`는 종료 코드 1을 반환합니다.
+- `ERROR`는 설치나 로그인이 필요하다는 의미입니다. 이때 `doctor`는 종료 코드 1을 반환합니다.
 
-처음 사용하거나 로그인 방식을 바꿀 때만 해당 명령을 실행합니다. 인증은 각 공식 CLI에서 완료합니다.
+로그인만 다시 하려면 `syzygy login claude`를 실행합니다.
+
+### 업데이트와 삭제
+
+설치 명령을 다시 실행하면 최신 버전으로 바뀌고 이전 버전은 지워집니다. 특정 버전은 `SYZYGY_VERSION`으로 고릅니다.
 
 ```sh
-./bin/syzygy login claude
-./bin/syzygy login codex
-./bin/syzygy login copilot
+curl -fsSL https://github.com/it-play/syzygy/releases/latest/download/install.sh | SYZYGY_VERSION=0.1.0 sh
+curl -fsSL https://github.com/it-play/syzygy/releases/latest/download/install.sh | sh -s -- --uninstall
 ```
+
+프로그램은 `~/.local/share/syzygy`에, 명령은 `~/.local/bin/syzygy`에 있습니다. 데몬이 실행 중일 때 업데이트하면 데몬이 쓰는 이전 버전은 남겨 두고, 다음 설치 때 지웁니다. 삭제해도 대화, 기억, 설정이 있는 `~/.syzygy`는 남습니다.
 
 ## 대화와 작업
 
 ```sh
-./bin/syzygy chat claude                     # 대화 시작
-./bin/syzygy chat --resume s_7f6be324586f    # 이전 대화 이어가기
-./bin/syzygy run codex "todo.md를 정리해 줘"   # 작업 하나를 끝까지 실행
-./bin/syzygy session list
-./bin/syzygy session show s_7f6be324586f     # 메시지와 도구 실행 이력
+syzygy chat claude                     # 대화 시작
+syzygy chat --resume s_7f6be324586f    # 이전 대화 이어가기
+syzygy run codex "todo.md를 정리해 줘"   # 작업 하나를 끝까지 실행
+syzygy session list
+syzygy session show s_7f6be324586f     # 메시지와 도구 실행 이력
 ```
 
 모델이 도구를 요청하면 Syzygy가 인자를 검사하고, 규칙에 따라 실행하거나 승인을 받은 뒤 결과를 돌려줍니다. 최종 답변이 나올 때까지 이 과정을 반복합니다. 대화 중 `Ctrl-C`는 현재 작업만 멈추며, 대화 안의 명령은 `/help`로 볼 수 있습니다.
@@ -61,15 +70,15 @@ Copilot CLI에는 응답 형식을 강제하는 기능이 없습니다. 답변�
 결정이 필요하면 모델이 선택지를 붙여 최대 네 가지를 묻습니다. 번호나 직접 쓴 문장으로 답하고, Enter로 건너뛸 수 있습니다. 예약 작업에서 나온 질문은 답할 때까지 기다립니다.
 
 ```sh
-./bin/syzygy approvals                       # 기다리는 승인과 질문
-./bin/syzygy answer c_113bd3a8d9b8
+syzygy approvals                       # 기다리는 승인과 질문
+syzygy answer c_113bd3a8d9b8
 ```
 
 `run`처럼 답할 사람이 없는 실행에서는 모델이 무난한 쪽을 골라 진행하고 무엇을 가정했는지 밝힙니다.
 
 ## 도구
 
-`./bin/syzygy tools`는 모델이 쓸 수 있는 도구와 현재 설정에서 승인이 필요한지를 표시합니다.
+`syzygy tools`는 모델이 쓸 수 있는 도구와 현재 설정에서 승인이 필요한지를 표시합니다.
 
 | 묶음 | 도구 |
 | --- | --- |
@@ -158,14 +167,14 @@ macOS에서는 승인한 셸 명령도 샌드박스 안에서 실행합니다.
 - 정리하면서 바뀌거나 빠진 기억은 `history`에 남아 되돌릴 수 있고, 자동 정리 기간이 지나면 완전히 삭제됩니다.
 
 ```sh
-./bin/syzygy memory list
-./bin/syzygy memory search 답변
-./bin/syzygy memory add "간결한 답변을 선호한다"
-./bin/syzygy memory edit m_900059134159 "자세한 답변을 선호한다"
-./bin/syzygy memory delete m_900059134159
-./bin/syzygy memory tidy                     # 지금 정리 (모델 사용)
-./bin/syzygy memory history
-./bin/syzygy memory restore m_6528b22edc03
+syzygy memory list
+syzygy memory search 답변
+syzygy memory add "간결한 답변을 선호한다"
+syzygy memory edit m_900059134159 "자세한 답변을 선호한다"
+syzygy memory delete m_900059134159
+syzygy memory tidy                     # 지금 정리 (모델 사용)
+syzygy memory history
+syzygy memory restore m_6528b22edc03
 ```
 
 `delete`로 삭제한 기억은 이전 버전까지 바로 사라지고, 열려 있는 대화에도 다음 메시지부터 들어가지 않습니다. 이미 오간 대화 본문은 그대로이므로 지우려면 `session delete`를 사용합니다. 비밀번호나 토큰으로 보이는 내용은 저장하지 않습니다.
@@ -196,11 +205,11 @@ macOS에서는 승인한 셸 명령도 샌드박스 안에서 실행합니다.
 끝난 작업에서 만든 스킬은 `SKILL.md`와 선택적인 Clojure 스크립트로 되어 있고 버전별로 보관합니다. 초안은 사용자가 승인해야 쓰입니다. 승인 뒤 파일이 바뀌면 다시 승인할 때까지 실행하지 않습니다.
 
 ```sh
-./bin/syzygy skill draft s_7f6be324586f      # 끝난 작업에서 초안 생성 (모델 사용)
-./bin/syzygy skill show weekly-report 1
-./bin/syzygy skill approve weekly-report 1
-./bin/syzygy skill improve weekly-report     # 실행 결과를 바탕으로 수정안 생성 (모델 사용)
-./bin/syzygy skill rollback weekly-report
+syzygy skill draft s_7f6be324586f      # 끝난 작업에서 초안 생성 (모델 사용)
+syzygy skill show weekly-report 1
+syzygy skill approve weekly-report 1
+syzygy skill improve weekly-report     # 실행 결과를 바탕으로 수정안 생성 (모델 사용)
+syzygy skill rollback weekly-report
 ```
 
 스크립트는 [SCI](https://github.com/babashka/sci)로 별도 JVM에서 실행합니다. 파일, 네트워크, Java 클래스에 직접 접근할 수 없고 스킬에 적힌 도구만 같은 승인 규칙에 따라 호출합니다. 힙 128MB, 도구 호출 50회, 계산 시간 30초로 제한합니다.
@@ -210,12 +219,12 @@ macOS에서는 승인한 셸 명령도 샌드박스 안에서 실행합니다.
 예약 작업은 데몬이 실행 중일 때만 동작합니다. 데몬은 터미널을 닫아도 유지됩니다.
 
 ```sh
-./bin/syzygy daemon start
-./bin/syzygy daemon autostart on     # 로그인할 때 자동 시작, 끄려면 off
-./bin/syzygy job add claude --schedule "0 9 * * mon-fri" --zone Asia/Seoul "오늘 할 일을 요약해 줘"
-./bin/syzygy job runs j_0a33b3b9abe3
-./bin/syzygy approvals
-./bin/syzygy approve c_6d1d767853e9
+syzygy daemon start
+syzygy daemon autostart on     # 로그인할 때 자동 시작, 끄려면 off
+syzygy job add claude --schedule "0 9 * * mon-fri" --zone Asia/Seoul "오늘 할 일을 요약해 줘"
+syzygy job runs j_0a33b3b9abe3
+syzygy approvals
+syzygy approve c_6d1d767853e9
 ```
 
 `autostart`는 `config.edn`의 `:daemon {:autostart true}`를 바꾸고 `~/Library/LaunchAgents`에 등록합니다. 다음 로그인부터 적용되며 지금 실행 중인 데몬에는 영향이 없습니다. 파일을 직접 고쳤다면 켤 때는 데몬을 다시 시작해야 하고, 끌 때는 다음 로그인에 등록이 해제됩니다. macOS만 지원합니다.
@@ -233,9 +242,9 @@ MCP 서버는 표준 입출력 방식만 지원합니다. 도구는 `mcp__서버
 `--worktree`를 붙이면 별도의 Git 워크트리에서 작업해 지금 열어 둔 파일을 건드리지 않습니다. 하위 에이전트도 파일을 고칠 때 각자 워크트리를 쓸 수 있습니다.
 
 ```sh
-./bin/syzygy run claude --worktree "calc.py의 버그를 고쳐 줘"
-./bin/syzygy worktree list
-./bin/syzygy worktree remove 7581a8fca068    # 변경이 남아 있으면 --force 필요
+syzygy run claude --worktree "calc.py의 버그를 고쳐 줘"
+syzygy worktree list
+syzygy worktree remove 7581a8fca068    # 변경이 남아 있으면 --force 필요
 ```
 
 워크트리는 `~/.syzygy-worktrees`에 현재 커밋에서 만들고 브랜치 이름은 `syzygy/ID`입니다. 커밋하지 않은 변경은 들어가지 않습니다. 작업이 끝났을 때 남길 것이 없으면 브랜치까지 바로 지우고, 변경이나 병합하지 않은 커밋이 있으면 남겨 두고 위치를 알립니다. `.gitignore`에 해당하는 파일은 남길 것으로 보지 않으므로 함께 지워집니다.
@@ -245,11 +254,11 @@ MCP 서버는 표준 입출력 방식만 지원합니다. 도구는 `mcp__서버
 30일 동안 쓰지 않은 세션과 워크트리는 하루 한 번 자동으로 삭제합니다. 데몬이 실행 중이거나 대화를 시작할 때 확인하며, 처음 실행한 날에는 삭제하지 않습니다.
 
 ```sh
-./bin/syzygy cleanup preview                 # 지울 대상만 표시
-./bin/syzygy cleanup                         # 지금 정리
-./bin/syzygy cleanup days 14                 # 기간 변경
-./bin/syzygy cleanup off                     # 끄기, 켜려면 on
-./bin/syzygy session keep s_7f6be324586f     # 이 세션은 삭제하지 않음, 취소는 unkeep
+syzygy cleanup preview                 # 지울 대상만 표시
+syzygy cleanup                         # 지금 정리
+syzygy cleanup days 14                 # 기간 변경
+syzygy cleanup off                     # 끄기, 켜려면 on
+syzygy session keep s_7f6be324586f     # 이 세션은 삭제하지 않음, 취소는 unkeep
 ```
 
 - 세션을 지우면 메시지, 도구 실행 이력, 이벤트, 검색 색인, 하위 에이전트의 세션, 워크트리와 브랜치를 함께 지웁니다. 그 뒤 데이터베이스를 다시 써서 파일 안에도 내용이 남지 않게 합니다.
@@ -263,8 +272,8 @@ MCP 서버는 표준 입출력 방식만 지원합니다. 도구는 `mcp__서버
 데몬은 `127.0.0.1`에서 JSON-RPC 2.0(`POST /rpc`)과 SSE(`GET /events`)를 제공합니다. 모든 요청에 토큰이 필요하고 권한은 조회용 `read`와 조작용 `control`로 나뉩니다. 다시 연결할 때 `Last-Event-ID`를 보내면 놓친 이벤트를 순서대로 받습니다.
 
 ```sh
-./bin/syzygy client add my-app --scope read   # 토큰은 한 번만 표시
-./bin/syzygy attach s_7f6be324586f            # 이 인터페이스를 쓰는 터미널 클라이언트
+syzygy client add my-app --scope read   # 토큰은 한 번만 표시
+syzygy attach s_7f6be324586f            # 이 인터페이스를 쓰는 터미널 클라이언트
 ```
 
 ## 도구 없이 한 번만 묻기
@@ -272,9 +281,9 @@ MCP 서버는 표준 입출력 방식만 지원합니다. 도구는 `mcp__서버
 `ask`는 세션을 남기지 않고 요청 하나를 그대로 전달합니다. 선택한 공급자의 사용량을 소모할 수 있습니다. 한 줄은 인자로 전달하고, 여러 줄은 `-`로 표준 입력에서 읽습니다.
 
 ```sh
-./bin/syzygy ask claude "Clojure의 atom을 한 문장으로 설명해 줘."
-./bin/syzygy ask codex "순수 함수의 예시를 보여 줘."
-printf '다음 문장을 영어로 번역해 줘.\n오늘은 날씨가 맑다.\n' | ./bin/syzygy ask copilot -
+syzygy ask claude "Clojure의 atom을 한 문장으로 설명해 줘."
+syzygy ask codex "순수 함수의 예시를 보여 줘."
+printf '다음 문장을 영어로 번역해 줘.\n오늘은 날씨가 맑다.\n' | syzygy ask copilot -
 ```
 
 Syzygy는 별도의 API 키나 로그인 토큰을 저장하지 않습니다. 자식 프로세스에서 주요 API 키 및 외부 모델 설정 환경 변수를 제외합니다. Claude Code와 Codex는 계정 로그인 여부를 확인할 수 없으면 요청을 중단합니다. Copilot은 `--model auto`를 사용합니다. 실제 이용 한도와 추가 사용료는 각 계정의 설정에 따릅니다.
@@ -283,7 +292,7 @@ Syzygy는 별도의 API 키나 로그인 토큰을 저장하지 않습니다. �
 
 ## 확인한 범위
 
-`./bin/syzygy verify`는 공급자마다 짧은 실제 요청을 보내고 버전, 로그인 방식, 성공 여부만 기록합니다. 2026-12-26 결과입니다.
+`syzygy verify`는 공급자마다 짧은 실제 요청을 보내고 버전, 로그인 방식, 성공 여부만 기록합니다. 2026-12-26 결과입니다.
 
 | 공급자 | 버전 | 일반 응답 | 도구 요청 |
 | --- | --- | --- | --- |
@@ -302,33 +311,42 @@ Syzygy는 별도의 API 키나 로그인 토큰을 저장하지 않습니다. �
 - `web_fetch`는 JavaScript를 실행하지 않으므로 화면을 스크립트로 그리는 페이지는 내용이 비어 보일 수 있습니다.
 - 기억의 중복과 시점 검사는 문장의 형태만 봅니다. 중요한 내용인지는 모델이 판단합니다.
 - 자동 시작은 launchd에 직접 등록해 확인했으며 실제로 재부팅해 보지는 않았습니다.
-- macOS에서만 실행해 보았습니다.
+- 직접 사용해 본 환경은 macOS(arm64)뿐입니다. 다른 플랫폼은 릴리스 과정의 자동 테스트로만 확인합니다.
 
 ## 실행 파일 지정
 
-`SYZYGY_CLAUDE_BIN`, `SYZYGY_CODEX_BIN`, `SYZYGY_COPILOT_BIN`으로 실행 파일 경로를 지정할 수 있습니다. 기본값은 `PATH`에서 찾습니다. Copilot은 아래 방법으로 전용 버전을 설치하면 `PATH`보다 먼저 사용합니다.
+`SYZYGY_CLAUDE_BIN`, `SYZYGY_CODEX_BIN`, `SYZYGY_COPILOT_BIN`으로 실행 파일 경로를 지정할 수 있습니다. 기본값은 `PATH`에서 찾고, 없으면 공식 설치 스크립트가 쓰는 `~/.local/bin`에서 찾습니다. `PATH`에 오래된 Copilot CLI가 있다면 아래 방법으로 Syzygy 전용 버전을 설치할 수 있습니다. 이 버전을 `PATH`보다 먼저 사용합니다.
 
 ```sh
 npm install --prefix "$HOME/.local/share/syzygy/copilot" \
   --ignore-scripts --no-save --no-package-lock @github/copilot@1.0.129
-./bin/syzygy doctor copilot
+syzygy doctor copilot
 ```
 
 ## 개발
 
+소스에서 실행하려면 JDK 21 이상과 [Clojure CLI](https://clojure.org/guides/install_clojure)가 필요합니다. 저장소의 `bin/syzygy`를 `~/.local/bin` 같은 곳에 심볼릭 링크로 연결해도 됩니다.
+
 ```sh
+./bin/syzygy --help
 clojure -M:test
 clojure -M:test syzygy.agent-test syzygy.policy-test
 clojure -T:build uber
 java -jar target/syzygy.jar doctor
 ```
 
-테스트는 공급자 응답을 모의하고 임시 폴더를 사용하므로 로그인이나 구독이 필요 없습니다. JAR에는 Clojure와 라이브러리가 포함되며 실행 시 Java와 사용할 공급자의 CLI가 필요합니다.
+테스트는 공급자 응답을 모의하고 임시 폴더를 사용하므로 로그인이나 구독이 필요 없습니다. JAR에는 Clojure와 라이브러리가 포함되며 실행 시 Java가 필요합니다.
+
+`git tag -a v0.1.0`으로 만든 태그를 푸시하면 GitHub Actions가 플랫폼마다 Java를 포함한 압축 파일을 만듭니다. 그 파일로 전체 테스트와 설치, 삭제를 확인한 뒤 체크섬과 `install.sh`를 함께 릴리스로 올립니다. 버전 번호는 태그 이름에서, 릴리스 본문은 태그 메시지에서 가져옵니다. 같은 파일을 직접 만들려면 JDK 25 이상에서 다음을 실행합니다.
+
+```sh
+clojure -T:build release :version '"0.1.0"'
+```
 
 | 네임스페이스 | 역할 |
 | --- | --- |
 | `cli`, `commands`, `chat`, `render` | 명령 해석, 대화 화면, 출력 |
-| `provider`, `process` | 로그인 검사, 하위 프로세스 실행과 종료 |
+| `provider`, `connect`, `process` | 로그인 검사, 공급자 연결, 하위 프로세스 실행과 종료 |
 | `model` | 공급자별 요청 구성, 응답 해석, 오류 분류 |
 | `agent`, `delegate`, `question` | 실행 루프, 승인 처리, 하위 에이전트, 사용자에게 질문 |
 | `prompt`, `compact`, `guard` | 프롬프트 구성, 문맥 압축, 인젝션과 비밀 정보 검사 |
